@@ -314,6 +314,21 @@ fn eval(path: PathBuf, terms: Option<PathBuf>) -> i32 {
         let mut count = 0;
         let mut skipped = parse_skipped;
         for clip in clips {
+            if let Some(screen) = &clip.screen {
+                let text = std::fs::read_to_string(screen).unwrap_or_default();
+                let started = Instant::now();
+                let terms = crate::learn::context_terms(&text, crate::learn::Words::shared());
+                let gathered = crate::context::gather(&terms, &[]);
+                let extracted = started.elapsed();
+                engine.set_context(&gathered);
+                eprintln!(
+                    "clip {}: context {:.3} ms, boost {:.3} ms, {} terms",
+                    clip.line,
+                    extracted.as_secs_f64() * 1_000.0,
+                    (started.elapsed() - extracted).as_secs_f64() * 1_000.0,
+                    gathered.len()
+                );
+            }
             let audio = match crate::mic::Audio16k::from_wav(&clip.path) {
                 Ok(audio) => audio,
                 Err(error) => {
@@ -334,7 +349,12 @@ fn eval(path: PathBuf, terms: Option<PathBuf>) -> i32 {
                     continue;
                 }
             };
-            let score = crate::eval::score(&clip.reference, &hypothesis, &terms);
+            let clip_terms = if clip.terms.is_empty() {
+                &terms
+            } else {
+                &clip.terms
+            };
+            let score = crate::eval::score(&clip.reference, &hypothesis, clip_terms);
             println!(
                 "{:.1}\t{}/{}\t{}\t{}",
                 score.wer() * 100.0,
