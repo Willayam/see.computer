@@ -32,6 +32,7 @@ pub struct Parakeet {
     lexicon: Lexicon,
     boost: Option<Boost>,
     context: Vec<crate::context::Term>,
+    rewrite_terms: Vec<crate::context::Term>,
 }
 
 impl Parakeet {
@@ -79,7 +80,7 @@ impl Parakeet {
             .collect();
         crate::context::near_misses(
             &self.lexicon.rewrite(&tidy(raw)),
-            &self.context,
+            &self.rewrite_terms,
             &saved,
             crate::learn::Words::shared(),
         )
@@ -117,6 +118,7 @@ fn open(dir: &Path) -> Result<Parakeet, EngineError> {
             lexicon: Lexicon::load(PathBuf::new()),
             boost: None,
             context: Vec::new(),
+            rewrite_terms: Vec::new(),
         })
         .map_err(|error| EngineError::Load(error.to_string()))
 }
@@ -158,6 +160,8 @@ fn tidy(raw: &str) -> String {
 
 impl Engine for Parakeet {
     fn set_context(&mut self, terms: &[crate::context::Term]) {
+        // Names already in the vocabulary can still be misheard by the decoder.
+        self.rewrite_terms = terms.to_vec();
         let saved = self.lexicon.terms();
         self.context = terms
             .iter()

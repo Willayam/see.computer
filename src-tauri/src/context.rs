@@ -39,81 +39,13 @@ pub fn gather(screen: &[String], daybook: &[String]) -> Vec<Term> {
         .collect()
 }
 
-/// Writes an on-screen name over a near miss of it. Boosting cannot reach a
-/// name the model hears as another spelling: with "Larsten" on screen, the
-/// boosted pass takes its opening token and then leaves it ("Lauriston"),
-/// and the plain pass writes "Larston". The miss must be a capitalized word
-/// the word list does not know, at least five letters, and one changed or
-/// swapped letter from exactly one screen term that starts with the same two
-/// letters. A letter added or dropped is left alone: in the user's own lines
-/// those were Swedish inflections, "Fridag" and "Fridas" beside "Frida".
 pub fn near_misses(
     text: &str,
     terms: &[Term],
     saved: &[&str],
     words: &crate::learn::Words,
 ) -> String {
-    let names: Vec<&str> = terms
-        .iter()
-        .filter(|term| term.source == "screen" && term.text.chars().all(char::is_alphabetic))
-        .map(|term| term.text.as_str())
-        .collect();
-    if names.is_empty() {
-        return text.to_owned();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find(char::is_alphabetic) {
-        let end = rest[start..]
-            .find(|c: char| !c.is_alphabetic())
-            .map_or(rest.len(), |offset| start + offset);
-        let word = &rest[start..end];
-        out.push_str(&rest[..start]);
-        // A saved vocabulary word came out as meant.
-        let keep = saved.iter().any(|term| term.eq_ignore_ascii_case(word));
-        out.push_str(
-            (!keep)
-                .then(|| near_miss(word, &names, words))
-                .flatten()
-                .unwrap_or(word),
-        );
-        rest = &rest[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn near_miss<'a>(word: &str, names: &[&'a str], words: &crate::learn::Words) -> Option<&'a str> {
-    let mut chars = word.chars();
-    let capitalized = chars.next().is_some_and(char::is_uppercase) && chars.all(char::is_lowercase);
-    if !capitalized || word.chars().count() < 5 || words.knows_quickly(word) {
-        return None;
-    }
-    let lower = word.to_lowercase();
-    let prefix: String = lower.chars().take(2).collect();
-    let mut found = names.iter().filter(|name| {
-        let name = name.to_lowercase();
-        name != lower && name.starts_with(&prefix) && one_letter(&lower, &name)
-    });
-    match (found.next(), found.next()) {
-        (Some(name), None) => Some(name),
-        _ => None,
-    }
-}
-
-/// The same length, and one letter changed or two neighbours swapped.
-fn one_letter(a: &str, b: &str) -> bool {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    if a.len() != b.len() {
-        return false;
-    }
-    let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
-    match differ.as_slice() {
-        [_] => true,
-        [i, j] => j - i == 1 && a[*i] == b[*j] && a[*j] == b[*i],
-        _ => false,
-    }
+    crate::sounds_like::rewrite(text, terms, saved, words)
 }
 
 fn enabled(name: &str) -> bool {

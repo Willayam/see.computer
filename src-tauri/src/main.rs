@@ -32,6 +32,7 @@ mod session;
 mod setup;
 mod shadow;
 mod sharing;
+mod sounds_like;
 mod tally;
 mod target;
 mod text;
