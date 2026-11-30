@@ -201,8 +201,8 @@ struct Draft: Codable, Equatable {
     /// the caret. It leaves marked text out, so an unchanged field still holds the mark
     /// this keyboard set, and a field that now ends in the draft has committed it.
     ///
-    /// iOS can give the field a new identifier on return. In that case require the saved
-    /// fingerprint of the preceding text and the complete draft before editing it.
+    /// iOS can give the field a new identifier on return. If the host only shows the
+    /// end of the draft, enough matching characters can identify the field.
     func placement(
         at current: DictationTarget?, before: String?, ownsMark: Bool, mayHaveMoved: Bool = false
     ) -> Placement? {
@@ -213,7 +213,10 @@ struct Draft: Codable, Equatable {
         guard target.isReadable, target.selected == nil, current.selected == nil,
               target.after == current.after, current.hasText else { return unverified }
         let complete = committedBefore.map { $0 == current.before } ?? target.showsInsertion(text, before: before)
-        if complete, canErase(before: before), known || words.count >= Self.recognisable {
+        if complete, !text.isEmpty, before?.hasSuffix(text) == true, known || words.count >= Self.recognisable {
+            return .committed
+        }
+        if !known, let before, showsDraftTail(before) {
             return .committed
         }
         if known, ownsMark, target.before == current.before { return .marked }
@@ -225,7 +228,12 @@ struct Draft: Codable, Equatable {
     }
 
     func canErase(before: String?) -> Bool {
-        !text.isEmpty && before?.hasSuffix(text) == true
+        guard let before, !text.isEmpty else { return false }
+        return before.hasSuffix(text) || showsDraftTail(before)
+    }
+
+    private func showsDraftTail(_ before: String) -> Bool {
+        before.count >= Self.recognisable && text.hasSuffix(before)
     }
 
     func confirmedWords(at field: DictationTarget?, before: String?) -> String? {

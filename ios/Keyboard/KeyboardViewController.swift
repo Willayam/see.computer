@@ -502,7 +502,8 @@ final class KeyboardViewController: UIInputViewController {
             spacing = last.spacing
             if placement == .committed {
                 guard let full = before, last.canErase(before: full) else { return false }
-                before = start.target.before == nil ? nil : String(full.dropLast(last.text.count))
+                before = start.target.before != nil && full.count >= last.text.count
+                    ? String(full.dropLast(last.text.count)) : nil
                 replaced = last
             }
         } else {
