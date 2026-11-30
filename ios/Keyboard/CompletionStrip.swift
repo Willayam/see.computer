@@ -160,19 +160,26 @@ final class CompletionStrip: UIStackView {
         let correcting = revertOriginal == nil && canCorrect
         for (index, button) in choices.enumerated() {
             button.setAttributedTitle(nil, for: .normal)
+            button.setAttributedTitle(nil, for: .highlighted)
             if index == 0, let original = revertOriginal {
                 slots[index] = .revert(original)
                 button.setTitle(nil, for: .normal)
                 let font = UIFont.systemFont(ofSize: 17)
-                let title = NSMutableAttributedString(string: original + " ", attributes: [.font: font, .foregroundColor: Self.text])
-                if let arrow = UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12)) {
-                    let attachment = NSTextAttachment()
-                    let tint = Self.text.resolvedColor(with: traitCollection).withAlphaComponent(0.65)
-                    attachment.image = arrow.withTintColor(tint, renderingMode: .alwaysOriginal)
-                    attachment.bounds = CGRect(origin: CGPoint(x: 0, y: (font.xHeight - arrow.size.height) / 2), size: arrow.size)
-                    title.append(NSAttributedString(attachment: attachment))
+                let symbol = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+                func undoTitle(dimmed: Bool) -> NSAttributedString {
+                    let color = Self.text.resolvedColor(with: traitCollection).withAlphaComponent(dimmed ? 0.5 : 1)
+                    let title = NSMutableAttributedString(string: original + " ", attributes: [.font: font, .foregroundColor: color])
+                    if let arrow = UIImage(systemName: "arrow.uturn.backward", withConfiguration: symbol) {
+                        let attachment = NSTextAttachment()
+                        let tint = color.withAlphaComponent(color.cgColor.alpha * 0.6)
+                        attachment.image = arrow.withTintColor(tint, renderingMode: .alwaysOriginal)
+                        attachment.bounds = CGRect(origin: CGPoint(x: 0, y: (font.xHeight - arrow.size.height) / 2), size: arrow.size)
+                        title.append(NSAttributedString(attachment: attachment))
+                    }
+                    return title
                 }
-                button.setAttributedTitle(title, for: .normal)
+                button.setAttributedTitle(undoTitle(dimmed: false), for: .normal)
+                button.setAttributedTitle(undoTitle(dimmed: true), for: .highlighted)
                 button.accessibilityLabel = "Undo correction, \(original)"
                 capsules[index].isHidden = true
                 button.isEnabled = true
