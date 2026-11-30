@@ -39,12 +39,7 @@ final class CompletionStrip: UIStackView {
     static let textDrop: CGFloat = 3
     var accept: ((WordInput, String) -> Void)?
     var revert: ((String) -> Void)?
-    var shownTitles: [String] {
-        slots.enumerated().compactMap { index, slot in
-            if case .revert(let original)? = slot { return original }
-            return choices[index].title(for: .normal)
-        }
-    }
+    var shownTitles: [String] { choices.compactMap { $0.title(for: .normal) } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -88,9 +83,6 @@ final class CompletionStrip: UIStackView {
                     divider.widthAnchor.constraint(equalToConstant: 0.5)
                 ])
             }
-        }
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (strip: CompletionStrip, _: UITraitCollection) in
-            if strip.revertOriginal != nil { strip.refresh() }
         }
         vocabulary.load { [weak self] in self?.refresh() }
     }
@@ -159,27 +151,9 @@ final class CompletionStrip: UIStackView {
         let titles = revertOriginal.map { original in result.titles.filter { $0 != input?.word && $0 != original } } ?? result.titles
         let correcting = revertOriginal == nil && canCorrect
         for (index, button) in choices.enumerated() {
-            button.setAttributedTitle(nil, for: .normal)
-            button.setAttributedTitle(nil, for: .highlighted)
             if index == 0, let original = revertOriginal {
                 slots[index] = .revert(original)
-                button.setTitle(nil, for: .normal)
-                let font = UIFont.systemFont(ofSize: 17)
-                let symbol = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-                func undoTitle(dimmed: Bool) -> NSAttributedString {
-                    let color = Self.text.resolvedColor(with: traitCollection).withAlphaComponent(dimmed ? 0.5 : 1)
-                    let title = NSMutableAttributedString(string: original + " ", attributes: [.font: font, .foregroundColor: color])
-                    if let arrow = UIImage(systemName: "arrow.uturn.backward", withConfiguration: symbol) {
-                        let attachment = NSTextAttachment()
-                        let tint = color.withAlphaComponent(color.cgColor.alpha * 0.6)
-                        attachment.image = arrow.withTintColor(tint, renderingMode: .alwaysOriginal)
-                        attachment.bounds = CGRect(origin: CGPoint(x: 0, y: (font.xHeight - arrow.size.height) / 2), size: arrow.size)
-                        title.append(NSAttributedString(attachment: attachment))
-                    }
-                    return title
-                }
-                button.setAttributedTitle(undoTitle(dimmed: false), for: .normal)
-                button.setAttributedTitle(undoTitle(dimmed: true), for: .highlighted)
+                button.setTitle("“\(original)”", for: .normal)
                 button.accessibilityLabel = "Undo correction, \(original)"
                 capsules[index].isHidden = true
                 button.isEnabled = true

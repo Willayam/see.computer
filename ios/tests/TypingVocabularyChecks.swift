@@ -132,28 +132,22 @@ enum TypingVocabularyChecks {
 
         correct(" ")
         await updateStrip()
-        assert(!strip.shownTitles.isEmpty && !strip.shownTitles.contains("itne"), "Space shows next-word predictions")
+        let next = strip.vocabulary.suggestions(for: WordInput(field)!).titles.filter { $0 != "itne" }
+        assert(!next.isEmpty && strip.shownTitles == ["“itne”"] + next.prefix(2), "The typed word leads the next-word predictions")
         typist.delete(in: field)
         await updateStrip()
         let suggestions = strip.vocabulary.suggestions(for: WordInput(field)!).titles.filter { $0 != "inte" && $0 != "itne" }
         assert(field.documentContextBeforeInput == "Vi ses inte", "First backspace deletes only the space")
-        assert(strip.shownTitles == ["itne"] + suggestions.prefix(2), "The original leads the normal suggestions")
-
-        type(" ")
-        await updateStrip()
-        assert(!strip.shownTitles.contains("itne"), "Another space hides the undo offer")
-        typist.delete(in: field)
-        await updateStrip()
-        assert(strip.shownTitles.first == "itne", "Deleting the space brings the offer back")
+        assert(strip.shownTitles == ["“itne”"] + suggestions.prefix(2), "The typed word leads the normal suggestions")
 
         type(" ")
         for letter in "idag" { type(String(letter)) }
         await updateStrip()
-        assert(!strip.shownTitles.contains("itne"), "The offer is hidden while typing the next word")
-        for _ in " idag" { typist.delete(in: field) }
+        assert(!strip.shownTitles.contains("“itne”"), "The offer is hidden while typing the next word")
+        for _ in "idag" { typist.delete(in: field) }
         await updateStrip()
-        assert(field.documentContextBeforeInput == "Vi ses inte" && strip.shownTitles.first == "itne",
-               "Deleting the next word and space brings the offer back")
+        assert(field.documentContextBeforeInput == "Vi ses inte " && strip.shownTitles.first == "“itne”",
+               "Deleting the next word brings the offer back")
 
         var pickedLiteral: String?
         typist.committed = { input, _, word, picked in
@@ -162,13 +156,23 @@ enum TypingVocabularyChecks {
         strip.revert = { _ in typist.revert(in: field) }
         let undoButton = strip.arrangedSubviews.first as! UIButton
         assert(undoButton.accessibilityLabel == "Undo correction, itne")
-        let undoTitle = undoButton.attributedTitle(for: .normal)!
-        assert(undoTitle.attribute(.attachment, at: undoTitle.length - 1, effectiveRange: nil) is NSTextAttachment)
         let undoAction = undoButton.actions(forTarget: strip, forControlEvent: .touchUpInside)!.first!
         _ = strip.perform(NSSelectorFromString(undoAction), with: undoButton)
         await updateStrip()
+        assert(field.documentContextBeforeInput == "Vi ses itne " && pickedLiteral == "itne",
+               "Tapping undo after the space restores the literal, keeps the space and counts as picking it")
+        assert(!strip.shownTitles.contains("“itne”"), "Undo returns the strip to next-word predictions")
+        for letter in "idag " { type(String(letter)) }
+        assert(field.documentContextBeforeInput == "Vi ses itne idag ", "The restored spelling stays")
+
+        correct(" ")
+        typist.delete(in: field)
+        await updateStrip()
+        pickedLiteral = nil
+        _ = strip.perform(NSSelectorFromString(undoAction), with: undoButton)
+        await updateStrip()
         assert(field.documentContextBeforeInput == "Vi ses itne" && pickedLiteral == "itne",
-               "Tapping undo restores the literal without a space and counts as picking it")
+               "Tapping undo at the end of the word restores the literal without a space")
         assert(strip.shownTitles == strip.vocabulary.suggestions(for: WordInput(field)!).titles,
                "Undo returns the strip to normal suggestions")
         type(" ")
@@ -180,13 +184,15 @@ enum TypingVocabularyChecks {
         assert(field.documentContextBeforeInput == "Vi ses int", "Second backspace deletes a letter")
         type("e")
         await updateStrip()
-        assert(!strip.shownTitles.contains("itne"), "Retyping the letter does not bring the offer back")
+        assert(!strip.shownTitles.contains("“itne”"), "Retyping the letter does not bring the offer back")
 
         for mark in [".", ","] {
             correct(mark)
+            await updateStrip()
+            assert(strip.shownTitles.first == "“itne”", "Punctuation that corrects offers undo")
             typist.delete(in: field)
             await updateStrip()
-            assert(field.documentContextBeforeInput == "Vi ses inte" && strip.shownTitles.first == "itne",
+            assert(field.documentContextBeforeInput == "Vi ses inte" && strip.shownTitles.first == "“itne”",
                    "Deleting punctuation leaves the corrected word and offers undo")
         }
 
@@ -194,18 +200,17 @@ enum TypingVocabularyChecks {
         assert(field.documentContextBeforeInput == "Vi ses inter", "A letter extends the corrected word")
         typist.delete(in: field)
         await updateStrip()
-        assert(field.documentContextBeforeInput == "Vi ses inte" && !strip.shownTitles.contains("itne"),
+        assert(field.documentContextBeforeInput == "Vi ses inte" && !strip.shownTitles.contains("“itne”"),
                "Deleting the added letter does not bring the offer back")
 
         correct(" ")
         for letter in "itne " { type(String(letter)) }
         assert(field.documentContextBeforeInput == "Vi ses inte inte ")
-        typist.delete(in: field)
         await updateStrip()
-        assert(strip.shownTitles.first == "itne", "The latest correction offers undo")
-        for _ in " inte" { typist.delete(in: field) }
+        assert(strip.shownTitles.first == "“itne”", "The latest correction offers undo")
+        for _ in " inte " { typist.delete(in: field) }
         await updateStrip()
-        assert(field.documentContextBeforeInput == "Vi ses inte" && !strip.shownTitles.contains("itne"),
+        assert(field.documentContextBeforeInput == "Vi ses inte" && !strip.shownTitles.contains("“itne”"),
                "The latest correction replaces the earlier offer")
 
         field.autocorrectionType = .no

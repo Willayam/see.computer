@@ -23,11 +23,16 @@ struct Caret: Equatable {
     }
 }
 
-/// A correction the user can take back while the caret sits at the end of the corrected text.
+/// A correction the user can take back while the caret sits right after the corrected text or its separator.
 struct AppliedCorrection {
     let end: Caret
     let corrected: String
     let original: String
+    let separator: String
+
+    var afterSeparator: Caret { Caret(field: end.field, before: end.before + separator, after: end.after) }
+
+    func holds(_ caret: Caret?) -> Bool { caret == end || caret == afterSeparator }
 }
 
 struct Tap: Equatable {
@@ -243,18 +248,21 @@ final class Typist {
     }
 
     func revertible(in proxy: UITextDocumentProxy) -> String? {
-        guard let correction = appliedCorrection, correction.end == Caret(proxy) else { return nil }
+        guard let correction = appliedCorrection, correction.holds(Caret(proxy)) else { return nil }
         return correction.original
     }
 
     func revert(in proxy: UITextDocumentProxy) {
-        guard let correction = appliedCorrection, correction.end == Caret(proxy) else { return }
+        guard let correction = appliedCorrection, let caret = Caret(proxy), correction.holds(caret) else { return }
+        let separator = caret == correction.end ? "" : correction.separator
         appliedCorrection = nil
         forget()
+        for _ in separator { proxy.deleteBackward() }
         replaceSuffix(correction.corrected, with: correction.original, in: proxy)
         if let input = WordInput(proxy), input.word == correction.original, let end = Caret(proxy) {
             committed?(input, TapTrail(end: end), correction.original, true)
         }
+        if !separator.isEmpty { proxy.insertText(separator) }
     }
 
     func type(_ output: String, at point: CGPoint?, in proxy: UITextDocumentProxy, layout: KeyLayout? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
@@ -311,7 +319,7 @@ final class Typist {
                 appliedCorrection = nil
                 if replacement != original, let end = Caret(proxy), end.before.hasSuffix(inserted) {
                     let anchor = Caret(field: end.field, before: String(end.before.dropLast(output.count)), after: end.after)
-                    appliedCorrection = AppliedCorrection(end: anchor, corrected: replacement, original: original)
+                    appliedCorrection = AppliedCorrection(end: anchor, corrected: replacement, original: original, separator: output)
                 }
             }
         } else {
