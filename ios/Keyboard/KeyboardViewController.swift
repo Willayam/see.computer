@@ -976,7 +976,9 @@ final class KeyboardViewController: UIInputViewController {
                     self.render()
                     return
                 }
-                Diagnostics.log("start_sent", ["by": "tap"])
+                Diagnostics.log("start_sent", [
+                    "by": "tap", "before_chars": self.textDocumentProxy.documentContextBeforeInput?.count ?? -1,
+                ])
                 self.pressStartedTake = true
                 self.startTake(start)
             } else if self.state.phase != .recording {
@@ -1096,7 +1098,13 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             known = known || start.target.matches(currentTarget)
         }
-        Diagnostics.log("words_kept", ["chars": kept?.count ?? 0, "phase": state.phase.rawValue, "known": known])
+        let now = currentTarget
+        Diagnostics.log("words_kept", [
+            "chars": kept?.count ?? 0, "phase": state.phase.rawValue, "known": known,
+            "same_before": now.map { $0.before == start.target.before } ?? false,
+            "same_after": now.map { $0.after == start.target.after } ?? false,
+            "before_chars": proxy.documentContextBeforeInput?.count ?? -1,
+        ])
         save(ManualEdit(startID: start.id, target: known ? currentTarget : nil, kept: kept), for: start)
     }
 
