@@ -303,7 +303,12 @@ final class KeyboardViewController: UIInputViewController {
     /// The host shows no marked text. The live words go to the keyboard's own row for the
     /// rest of the take, and none of them counts as being in the field.
     private func refuseMark(_ start: DictationStart) {
-        Diagnostics.log("mark_refused", ["chars": markedDraft?.text.count ?? 0, "phase": state.phase.rawValue])
+        Diagnostics.log("mark_refused", [
+            "chars": markedDraft?.text.count ?? 0, "phase": state.phase.rawValue,
+            "since_ms": marking.map { Int(Date().timeIntervalSince($0.since) * 1000) } ?? -1,
+            "before_chars": textDocumentProxy.documentContextBeforeInput?.count ?? -1,
+            "has_text": textDocumentProxy.hasText, "differs": differences(from: start),
+        ])
         markedDraft = nil
         if isActive {
             // A host that did hold the mark gives it up here, so the field is as it was either way.
@@ -473,7 +478,8 @@ final class KeyboardViewController: UIInputViewController {
                 "moved": draft.map { $0.home != SeeDocumentIdentifier(proxy) } ?? false,
                 "ends_in_draft": draft.map { before.hasSuffix($0.text) } ?? false,
                 "draft_ends_in_before": draft.map { !before.isEmpty && $0.text.hasSuffix(before) } ?? false,
-                "has_text": proxy.hasText,
+                "has_text": proxy.hasText, "differs": state.start.map { differences(from: $0) } ?? "no_start",
+                "handoff": state.start.map { Bridge.read(Handoff.self, "handoff.json")?.start?.id == $0.id } ?? false,
             ])
             if manualEdit == nil, let start = state.start, start.target.selected == nil, isIn(start) {
                 keepWordsInField(start)
@@ -519,6 +525,7 @@ final class KeyboardViewController: UIInputViewController {
         guard saveLedger(ledger) else { return false }
         markedDraft = nil
         if let replaced {
+            Diagnostics.log("draft_erased", ["chars": replaced.text.count, "before_chars": proxy.documentContextBeforeInput?.count ?? -1])
             for _ in replaced.text { proxy.deleteBackward() }
         }
         proxy.setMarkedText(draft.text, selectedRange: NSRange(location: (draft.text as NSString).length, length: 0))
@@ -545,6 +552,18 @@ final class KeyboardViewController: UIInputViewController {
             proxy.unmarkText()
         }
         return true
+    }
+
+    /// For the log: which parts of the field no longer read as they did at Start.
+    private func differences(from start: DictationStart) -> String {
+        guard let now = currentTarget else { return "no_field" }
+        let target = start.target
+        let parts = [
+            ("field", target.field != now.field), ("before", target.before != now.before),
+            ("after", target.after != now.after), ("selected", target.selected != now.selected),
+            ("has_text", target.hasText != now.hasText),
+        ].filter(\.1).map(\.0)
+        return parts.isEmpty ? "none" : parts.joined(separator: ",")
     }
 
     private func ownsMark(_ draft: Draft) -> Bool {
@@ -1098,11 +1117,9 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             known = known || start.target.matches(currentTarget)
         }
-        let now = currentTarget
         Diagnostics.log("words_kept", [
             "chars": kept?.count ?? 0, "phase": state.phase.rawValue, "known": known,
-            "same_before": now.map { $0.before == start.target.before } ?? false,
-            "same_after": now.map { $0.after == start.target.after } ?? false,
+            "differs": differences(from: start),
             "before_chars": proxy.documentContextBeforeInput?.count ?? -1,
         ])
         save(ManualEdit(startID: start.id, target: known ? currentTarget : nil, kept: kept), for: start)
