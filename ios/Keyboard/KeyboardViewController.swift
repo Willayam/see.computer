@@ -465,7 +465,16 @@ final class KeyboardViewController: UIInputViewController {
         if wordsInField, state.phase == .recording, !takeWasSent, isActive, fieldHasSettled, emptiedAt == nil,
             strandedMarkIsCommitted(), !words.isEmpty, !putInField(words)
         {
-            Diagnostics.log("words_left_field", ["chars": words.count])
+            let proxy = textDocumentProxy
+            let before = proxy.documentContextBeforeInput ?? ""
+            let draft = state.start.flatMap { readLedger()?[$0.id]?.draft }
+            Diagnostics.log("words_left_field", [
+                "chars": words.count, "draft_chars": draft?.text.count ?? -1, "before_chars": before.count,
+                "moved": draft.map { $0.home != SeeDocumentIdentifier(proxy) } ?? false,
+                "ends_in_draft": draft.map { before.hasSuffix($0.text) } ?? false,
+                "draft_ends_in_before": draft.map { !before.isEmpty && $0.text.hasSuffix(before) } ?? false,
+                "has_text": proxy.hasText,
+            ])
             if manualEdit == nil, let start = state.start, start.target.selected == nil, isIn(start) {
                 keepWordsInField(start)
             }
