@@ -37,6 +37,7 @@ enum DraftChecks {
         try partialDraftsKeepTheWholeTake()
         manualEditsKeepWholeWords()
         hostsThatReportOnlyTheEnd()
+        aLongDraftAfterTheKeyboardComesBack()
         refusals()
         try everyWaitingTakeIsKept()
         try theLedgerSettlesEachTakeOnce()
@@ -246,8 +247,12 @@ enum DraftChecks {
         let tail = "Phi chi psi omega and the tail."
         precondition(placement(draft, "Existing" + draft.text, field: other, ownsMark: false, mayHaveMoved: true) == .committed)
         precondition(placement(draft, "Other" + draft.text, field: other, ownsMark: false, mayHaveMoved: true) == nil)
-        precondition(placement(draft, tail, field: other, ownsMark: false, mayHaveMoved: true) == nil)
-        precondition(!draft.canErase(before: tail))
+        precondition(placement(draft, tail, field: other, ownsMark: false, mayHaveMoved: true) == .committed,
+                     "A host that reports only the draft's last sentence still shows the take's own words")
+        precondition(draft.canErase(before: tail))
+        precondition(placement(draft, "the tail.", field: other, ownsMark: false, mayHaveMoved: true) == nil,
+                     "A few words are too little to know another field by")
+        precondition(placement(draft, "Psi omega and a different tail.", field: other, ownsMark: false, mayHaveMoved: true) == nil)
         precondition(draft.canErase(before: "Existing" + draft.text))
         precondition(placement(draft, tail, field: other, ownsMark: false) == nil, "Unless another take has words in that field")
         precondition(placement(draft, tail, after: "changed", field: other, ownsMark: false, mayHaveMoved: true) == nil)
@@ -283,6 +288,17 @@ enum DraftChecks {
         var legacy = draft
         legacy.committedBefore = nil
         precondition(placement(legacy, "Existing" + legacy.text, field: other, ownsMark: false, mayHaveMoved: true) == .committed)
+    }
+
+    /// Measured on a phone in T3 Code. The user scrolled mid-take, the keyboard came back under a new
+    /// field identifier, and the host reported the last 140 of the draft's 176 characters.
+    static func aLongDraftAfterTheKeyboardComesBack() {
+        let empty = target(nil, after: nil, hasText: false)
+        let words = "Okay, I'm trying the dictation now. I'm tapping dictate and I three say three to four sentences while it's recording. I'm scrolling the conversation"
+        let draft = Draft(start: tap(at: empty), before: nil, spacing: "", words: words)
+        let reported = String(draft.text.suffix(140))
+        precondition(placement(draft, reported, after: nil, field: other, ownsMark: false, mayHaveMoved: true) == .committed)
+        precondition(draft.canErase(before: reported))
     }
 
     /// What a host that ignores marked text sends back after the final text went in as marked text.
