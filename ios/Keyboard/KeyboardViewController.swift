@@ -38,6 +38,7 @@ final class KeyboardViewController: UIInputViewController {
     /// The take whose words this controller first marked, and when. A host that shows no
     /// marked text sends the field back unchanged within moments of that.
     private var marking: (take: UUID, since: Date, field: UUID?)?
+    private var eraseSettling: DispatchWorkItem?
     /// A finished take that went in as marked text, until the host has had its say.
     private var placing: Placing?
     private var placingDeadline: DispatchWorkItem?
@@ -91,6 +92,10 @@ final class KeyboardViewController: UIInputViewController {
     private static let commitTakes: TimeInterval = 0.5
     /// How long a field has to stay empty before the keyboard takes it for sent.
     private static let emptyHolds: TimeInterval = 0.25
+    /// How long to wait for a host to answer an erase. Some hosts send nothing back.
+    private static let eraseAnswers: TimeInterval = 0.3
+    /// How long a host has to stay quiet after answering an erase before the new mark goes in.
+    private static let eraseQuiet: TimeInterval = 0.15
 
     private struct Placing {
         let take: Take
@@ -169,6 +174,8 @@ final class KeyboardViewController: UIInputViewController {
         }
         markedDraft = nil
         settlePlacing()
+        eraseSettling?.cancel()
+        eraseSettling = nil
         heartbeat?.invalidate()
         heartbeat = nil
         deleteUp()
@@ -187,6 +194,8 @@ final class KeyboardViewController: UIInputViewController {
         markedDraft = nil
         placing = nil
         placingDeadline?.cancel()
+        eraseSettling?.cancel()
+        eraseSettling = nil
         heartbeat?.invalidate()
         heartbeat = nil
         deleteUp()
@@ -260,6 +269,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         switchAwayFromFieldsThatNeedTheirOwnKeys()
+        if eraseSettling != nil { awaitErase(for: Self.eraseQuiet) }
         checkPlacing()
         _ = endTakeIfFieldWasSent()
         checkMark(textChanged: true)
@@ -493,46 +503,83 @@ final class KeyboardViewController: UIInputViewController {
 
     private func putInField(_ words: String) -> Bool {
         guard let start = state.start, start.target.selected == nil else { return false }
+        // The words go back once the host has answered the erase.
+        if eraseSettling != nil { return true }
         let proxy = textDocumentProxy
-        let current = currentTarget
-        var before = proxy.documentContextBeforeInput
+        guard let current = currentTarget else { return false }
+        let before = proxy.documentContextBeforeInput
         var spacing = Spacing.prefix(before: before)
         guard var ledger = readLedger() else { return false }
-        var replaced: Draft?
+        let anchor: DictationStart
         if let last = ledger[start.id]?.draft {
-            let free = current.map { ledger.isFree($0.field, for: start.id) } ?? false
+            let free = ledger.isFree(current.field, for: start.id)
             guard let placement = last.placement(at: current, before: before, ownsMark: ownsMark(last), mayHaveMoved: free),
                   placement != .uncertain
             else { return false }
             if last.words == words { return true }
-            spacing = last.spacing
             if placement == .committed {
-                guard let full = before, last.canErase(before: full) else { return false }
-                before = start.target.before != nil && full.count >= last.text.count
-                    ? String(full.dropLast(last.text.count)) : nil
-                replaced = last
+                guard last.canErase(before: before) else { return false }
+                return erase(last, of: start, at: current, in: &ledger)
             }
+            spacing = last.spacing
+            anchor = last.start ?? start
         } else {
-            guard start.target.matches(current) else { return false }
+            guard let chosen = self.anchor(for: start, at: current, in: ledger) else { return false }
+            anchor = chosen
+            marking = (start.id, Date(), current.field)
         }
-        var draft = Draft(start: start, before: before, spacing: spacing, words: words)
-        draft.field = current?.field
-        takeField = current?.field
+        var draft = Draft(start: anchor, before: before, spacing: spacing, words: words)
+        draft.field = current.field
+        takeField = current.field
         ledger.update(start.id) {
             $0.draft = draft
-            $0.field = current?.field
+            $0.field = current.field
         }
         guard saveLedger(ledger) else { return false }
         markedDraft = nil
-        if let replaced {
-            Diagnostics.log("draft_erased", ["chars": replaced.text.count, "before_chars": proxy.documentContextBeforeInput?.count ?? -1])
-            for _ in replaced.text { proxy.deleteBackward() }
-        }
         proxy.setMarkedText(draft.text, selectedRange: NSRange(location: (draft.text as NSString).length, length: 0))
         markedDraft = draft
         // A field the keyboard has just come back to is a new host session to answer the mark.
-        if marking?.take != start.id || marking?.field != current?.field { marking = (start.id, Date(), current?.field) }
+        if marking?.take != start.id || marking?.field != current.field { marking = (start.id, Date(), current.field) }
         return true
+    }
+
+    /// Until a take has words in the field, they go where the caret is in its own field: the one
+    /// it started in or was taken back from, or one at the same spot, which is how a field reads
+    /// when it comes back under a new identifier.
+    private func anchor(for start: DictationStart, at current: DictationTarget, in ledger: Ledger) -> DictationStart? {
+        if start.target.matches(current) { return start }
+        let entry = ledger[start.id]
+        guard entry?.edit == nil, current.selected == nil else { return nil }
+        if current.field == start.target.field || entry?.home == current.field { return start.anchored(at: current) }
+        return start.target.matchesSpot(current) && ledger.isFree(current.field, for: start.id) ? start.anchored(at: current) : nil
+    }
+
+    /// Takes back words the field committed, so the take can mark them again. The new mark waits
+    /// for the host's answer to the deletes, which would otherwise read as a refused mark.
+    private func erase(_ draft: Draft, of start: DictationStart, at current: DictationTarget, in ledger: inout Ledger) -> Bool {
+        Diagnostics.log("draft_erased", ["chars": draft.text.count, "before_chars": textDocumentProxy.documentContextBeforeInput?.count ?? -1])
+        markedDraft = nil
+        for _ in draft.text { textDocumentProxy.deleteBackward() }
+        // Saved after the deletes: a draft left in the ledger is offered, never typed twice.
+        ledger.update(start.id) {
+            $0.draft = nil
+            $0.field = current.field
+        }
+        saveLedger(ledger)
+        takeField = current.field
+        awaitErase(for: Self.eraseAnswers)
+        return true
+    }
+
+    private func awaitErase(for delay: TimeInterval) {
+        eraseSettling?.cancel()
+        let settled = DispatchWorkItem { [weak self] in
+            self?.eraseSettling = nil
+            self?.showWords()
+        }
+        eraseSettling = settled
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: settled)
     }
 
     private func takeDraftBack(_ draft: Draft) -> Bool {
