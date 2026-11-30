@@ -38,6 +38,7 @@ enum DraftChecks {
         manualEditsKeepWholeWords()
         hostsThatReportOnlyTheEnd()
         aLongDraftAfterTheKeyboardComesBack()
+        aHandoffComesBackUnderANewIdentifier()
         refusals()
         try everyWaitingTakeIsKept()
         try theLedgerSettlesEachTakeOnce()
@@ -299,6 +300,18 @@ enum DraftChecks {
         let reported = String(draft.text.suffix(140))
         precondition(placement(draft, reported, after: nil, field: other, ownsMark: false, mayHaveMoved: true) == .committed)
         precondition(draft.canErase(before: reported))
+    }
+
+    /// Tapping Dictate with the mic off opens the app, and the keyboard comes back to the field
+    /// under a new identifier. Measured on a phone in T3 Code: the take waited for a second tap.
+    static func aHandoffComesBackUnderANewIdentifier() {
+        let handoff = Handoff(asked: Date(), host: "com.t3tools.t3code", start: tap(at: target("Existing text.")))
+        precondition(handoff.returning(to: target("Existing text.", field: other), in: "com.t3tools.t3code") == .start,
+                     "The same place in the same app, under the identifier iOS gives it on return")
+        precondition(handoff.returning(to: target("Existing text.", field: other), in: nil) == .start)
+        precondition(handoff.returning(to: target("Other text.", field: other), in: "com.t3tools.t3code") == .ask)
+        precondition(handoff.returning(to: target("Existing text.", selected: "text", field: other), in: "com.t3tools.t3code") == .ask)
+        precondition(handoff.returning(to: target("Existing text.", field: other), in: "com.apple.MobileSMS") == .wait)
     }
 
     /// What a host that ignores marked text sends back after the final text went in as marked text.
