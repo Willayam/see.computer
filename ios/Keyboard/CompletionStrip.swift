@@ -8,6 +8,7 @@ final class CompletionStrip: UIStackView {
     private var input: WordInput?
     private var shownInput: WordInput?
     private var swipeChoices: [String]?
+    private var revertOriginal: String?
     private var cached: WordSuggestions?
     private var canCorrect = false
     private var pending: DispatchWorkItem?
@@ -20,6 +21,11 @@ final class CompletionStrip: UIStackView {
         }
     }
     private let choices = (0..<3).map { _ in Choice(type: .custom) }
+    private enum Slot {
+        case word(String)
+        case revert(String)
+    }
+    private var slots: [Slot?] = [nil, nil, nil]
     /// Apple marks the word that space will accept with a pale capsule rather than a bolder face.
     private let capsules = (0..<3).map { _ in UIView() }
     private static let text = UIColor {
@@ -32,7 +38,13 @@ final class CompletionStrip: UIStackView {
     /// it, and the capsules and dividers are moved back up.
     static let textDrop: CGFloat = 3
     var accept: ((WordInput, String) -> Void)?
-    var shownTitles: [String] { choices.compactMap { $0.title(for: .normal) } }
+    var revert: ((String) -> Void)?
+    var shownTitles: [String] {
+        slots.enumerated().compactMap { index, slot in
+            if case .revert(let original)? = slot { return original }
+            return choices[index].title(for: .normal)
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -77,6 +89,9 @@ final class CompletionStrip: UIStackView {
                 ])
             }
         }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (strip: CompletionStrip, _: UITraitCollection) in
+            if strip.revertOriginal != nil { strip.refresh() }
+        }
         vocabulary.load { [weak self] in self?.refresh() }
     }
 
@@ -92,7 +107,8 @@ final class CompletionStrip: UIStackView {
         refresh()
     }
 
-    func update(for proxy: UITextDocumentProxy, trail: TapTrail, layout: KeyLayout, canCorrect: Bool, swipeChoices: [String]?) {
+    func update(for proxy: UITextDocumentProxy, trail: TapTrail, layout: KeyLayout, canCorrect: Bool,
+                swipeChoices: [String]?, revertOriginal: String?) {
         let current = WordInput(proxy)
         let owned = trail.end != nil && trail.end == Caret(proxy) ? trail : TapTrail()
         if let shownInput,
@@ -100,8 +116,10 @@ final class CompletionStrip: UIStackView {
            (current == nil && (!WordInput.allowsCorrection(in: proxy) || proxy.selectedText?.isEmpty == false)) {
             setTitles(WordSuggestions(), for: nil)
         }
-        guard self.swipeChoices != swipeChoices || input != current || self.canCorrect != canCorrect || self.trail != owned || self.layout != layout else { return }
+        guard self.swipeChoices != swipeChoices || self.revertOriginal != revertOriginal ||
+              input != current || self.canCorrect != canCorrect || self.trail != owned || self.layout != layout else { return }
         self.swipeChoices = swipeChoices
+        self.revertOriginal = revertOriginal
         self.trail = owned
         self.layout = layout
         self.canCorrect = canCorrect
@@ -114,7 +132,7 @@ final class CompletionStrip: UIStackView {
         pending?.cancel()
         pending = nil
         let input = self.input
-        if let input, let swipeChoices {
+        if let input, let swipeChoices, revertOriginal == nil {
             setTitles(WordSuggestions(titles: swipeChoices), for: input)
             return
         }
@@ -123,7 +141,7 @@ final class CompletionStrip: UIStackView {
             guard let self, self.input == input else { return }
             self.pending = nil
             let result = input.map { self.suggestions(for: $0, trail: self.trail, layout: self.layout) } ?? WordSuggestions()
-            self.setTitles(result, for: input)
+            self.setTitles(result, for: input, revertOriginal: self.revertOriginal)
         }
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.035, execute: work)
@@ -136,14 +154,38 @@ final class CompletionStrip: UIStackView {
         return result
     }
 
-    private func setTitles(_ result: WordSuggestions, for input: WordInput?) {
+    private func setTitles(_ result: WordSuggestions, for input: WordInput?, revertOriginal: String? = nil) {
         shownInput = input
+        let titles = revertOriginal.map { original in result.titles.filter { $0 != input?.word && $0 != original } } ?? result.titles
+        let correcting = revertOriginal == nil && canCorrect
         for (index, button) in choices.enumerated() {
-            let value = result.titles.indices.contains(index) ? result.titles[index] : nil
-            let title = index == 0 && canCorrect && result.automatic != nil ? value.map { "“\($0)”" } : value
+            button.setAttributedTitle(nil, for: .normal)
+            if index == 0, let original = revertOriginal {
+                slots[index] = .revert(original)
+                button.setTitle(nil, for: .normal)
+                let font = UIFont.systemFont(ofSize: 17)
+                let title = NSMutableAttributedString(string: original + " ", attributes: [.font: font, .foregroundColor: Self.text])
+                if let arrow = UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12)) {
+                    let attachment = NSTextAttachment()
+                    let tint = Self.text.resolvedColor(with: traitCollection).withAlphaComponent(0.65)
+                    attachment.image = arrow.withTintColor(tint, renderingMode: .alwaysOriginal)
+                    attachment.bounds = CGRect(origin: CGPoint(x: 0, y: (font.xHeight - arrow.size.height) / 2), size: arrow.size)
+                    title.append(NSAttributedString(attachment: attachment))
+                }
+                button.setAttributedTitle(title, for: .normal)
+                button.accessibilityLabel = "Undo correction, \(original)"
+                capsules[index].isHidden = true
+                button.isEnabled = true
+                button.isAccessibilityElement = true
+                continue
+            }
+            let wordIndex = revertOriginal == nil ? index : index - 1
+            let value = titles.indices.contains(wordIndex) ? titles[wordIndex] : nil
+            slots[index] = value.map(Slot.word)
+            let title = index == 0 && correcting && result.automatic != nil ? value.map { "“\($0)”" } : value
             button.setTitle(title, for: .normal)
             button.accessibilityLabel = value
-            let proposed = canCorrect && value != nil && value == result.automatic
+            let proposed = correcting && value != nil && value == result.automatic
             capsules[index].isHidden = !proposed
             button.isEnabled = value != nil
             button.isAccessibilityElement = value != nil
@@ -151,7 +193,13 @@ final class CompletionStrip: UIStackView {
     }
 
     @objc private func chosen(_ button: UIButton) {
-        guard pending == nil, let shownInput, shownInput == input, let candidate = button.accessibilityLabel else { return }
-        accept?(shownInput, candidate)
+        guard pending == nil, shownInput == input, let index = choices.firstIndex(where: { $0 === button }),
+              let slot = slots[index] else { return }
+        switch slot {
+        case .word(let candidate):
+            if let shownInput { accept?(shownInput, candidate) }
+        case .revert(let original):
+            revert?(original)
+        }
     }
 }

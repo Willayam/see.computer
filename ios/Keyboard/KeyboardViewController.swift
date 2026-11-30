@@ -245,7 +245,9 @@ final class KeyboardViewController: UIInputViewController {
     private func updateTypingContext() {
         typist.checkSwipePosition(in: textDocumentProxy)
         keys.updateCase(for: textDocumentProxy)
-        completions.update(for: textDocumentProxy, trail: typist.trail, layout: keys.keyLayout, canCorrect: typist.canCorrect(textDocumentProxy), swipeChoices: typist.swipeChoices(in: textDocumentProxy))
+        let proxy = textDocumentProxy
+        completions.update(for: proxy, trail: typist.trail, layout: keys.keyLayout, canCorrect: typist.canCorrect(proxy),
+                           swipeChoices: typist.swipeChoices(in: proxy), revertOriginal: typist.revertible(in: proxy))
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
@@ -1171,6 +1173,15 @@ final class KeyboardViewController: UIInputViewController {
         updateTypingContext()
     }
 
+    private func revertCorrection(_ original: String) {
+        guard isActive, keys.isUserInteractionEnabled, typist.revertible(in: textDocumentProxy) == original else { return }
+        prepareForManualEdit()
+        guard typist.revertible(in: textDocumentProxy) == original else { return }
+        logEdit("revert", ["w": original, "s": completions.shownTitles]) { typist.revert(in: textDocumentProxy) }
+        rememberEditedField()
+        updateTypingContext()
+    }
+
     private func typed(_ output: String, at point: CGPoint?) {
         guard isActive, keys.isUserInteractionEnabled else { return }
         prepareForManualEdit()
@@ -1281,6 +1292,7 @@ final class KeyboardViewController: UIInputViewController {
             self?.updateTypingContext()
         }
         completions.accept = { [weak self] input, candidate in self?.chooseSuggestion(input, candidate) }
+        completions.revert = { [weak self] original in self?.revertCorrection(original) }
         keys.prepareSwipe = { [weak self] in self?.completions.vocabulary.prepareSwipe() }
         keys.allowsSwipe = { [weak self] in
             guard let self else { return false }
