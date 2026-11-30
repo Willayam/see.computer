@@ -926,8 +926,12 @@ final class KeyboardViewController: UIInputViewController {
                 self.note = "Mic is ready. Tap Dictate here."
                 self.render()
             case .start:
+                guard let here = self.currentTarget else { return }
                 Bridge.remove("handoff.json")
-                self.startTake(start)
+                Diagnostics.log("start_sent", [
+                    "by": "handoff", "age_s": Date().timeIntervalSince(start.asked), "moved": here.field != start.target.field,
+                ])
+                self.startTake(start.anchored(at: here))
             }
         }
     }

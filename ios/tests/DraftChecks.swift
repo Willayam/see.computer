@@ -120,7 +120,8 @@ enum DraftChecks {
         precondition(!String(decoding: handoffData, as: UTF8.self).contains("hello"))
         let direct = Handoff(asked: start.asked, host: "example.host", start: start)
         precondition(direct.returning(to: target("hello"), in: "example.host") == .start)
-        precondition(direct.returning(to: target("hello", field: other), in: "example.host") == .ask)
+        precondition(direct.returning(to: target("hello", field: other), in: "example.host") == .start)
+        precondition(direct.returning(to: target("hello there", field: other), in: "example.host") == .ask)
         precondition(direct.returning(to: target("hello"), in: "another.host") == .wait)
         precondition(direct.returning(to: nil, in: "example.host") == .wait)
         precondition(direct.returning(to: target("hello"), in: "example.host",
@@ -312,6 +313,15 @@ enum DraftChecks {
         precondition(handoff.returning(to: target("Other text.", field: other), in: "com.t3tools.t3code") == .ask)
         precondition(handoff.returning(to: target("Existing text.", selected: "text", field: other), in: "com.t3tools.t3code") == .ask)
         precondition(handoff.returning(to: target("Existing text.", field: other), in: "com.apple.MobileSMS") == .wait)
+
+        let spot = target("Existing text.")
+        precondition(spot.matchesSpot(target("Existing text.", field: other)))
+        precondition(!spot.matchesSpot(target("Existing text.", after: "changed", field: other)))
+        precondition(!spot.matchesSpot(target("Existing text.", hasText: false)))
+        precondition(!spot.matchesSpot(nil))
+        let start = tap(at: spot)
+        let moved = start.anchored(at: target("Existing text.", field: other))
+        precondition(moved.id == start.id && moved.asked == start.asked && moved.target.field == other)
     }
 
     /// What a host that ignores marked text sends back after the final text went in as marked text.

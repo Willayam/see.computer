@@ -112,6 +112,13 @@ struct DictationTarget: Codable, Equatable {
         return matchesPosition(current) && hasText == current.hasText
     }
 
+    /// The same place in a field that may have come back under a new identifier.
+    func matchesSpot(_ current: Self?) -> Bool {
+        guard let current else { return false }
+        return isReadable && before == current.before && after == current.after
+            && selected == current.selected && hasText == current.hasText
+    }
+
     func showsInsertion(_ text: String, before context: String?) -> Bool {
         guard !text.isEmpty, let context, context.hasSuffix(text) else { return false }
         let prefix = String(context.dropLast(text.count))
@@ -128,6 +135,11 @@ struct DictationStart: Codable, Equatable {
     let id: UUID
     let asked: Date
     let target: DictationTarget
+
+    /// The same take, placed where the field stands now.
+    func anchored(at target: DictationTarget) -> Self {
+        Self(id: id, asked: asked, target: target)
+    }
 }
 
 struct DictationPreview: Codable {
@@ -160,7 +172,7 @@ struct Handoff: Codable {
         guard let start, now.timeIntervalSince(asked) < Bridge.handoffWindow else { return .expired }
         guard let field else { return .wait }
         if let host, let bundle, host != bundle { return .wait }
-        return start.target.matches(field) ? .start : .ask
+        return start.target.matchesSpot(field) ? .start : .ask
     }
 }
 
