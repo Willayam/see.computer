@@ -135,9 +135,9 @@ same() { if [ "$2" = "$3" ]; then echo "PASS $1: [$2]"; else echo "FAIL $1: [$2]
 safari() { told=$((told + 1)); front com.apple.mobilesafari "http://localhost:$port/page.html?$$-$told"; sleep 3; tap "$input"; showing; }
 page() { "$AGENT_DEVICE" snapshot -i 2> /dev/null | sed -n 's/.*input\[[0-9]*\]=\(.*\)/\1/p' | head -1; }
 
-plain_empty() { focus plain "clear=1&"; begin && sleep 6 && finish; events; verdict plain_empty "$(text plain)" "$said"; }
-plain_text() { focus plain "clear=1&set=plain&text=Existing text.&"; begin && sleep 6 && finish; events; verdict plain_text "$(text plain)" "Existing text\. $said"; }
-single_text() { focus single "clear=1&set=single&text=Existing text.&"; begin && sleep 6 && finish; events; verdict single_text "$(text single)" "Existing text\. $said"; }
+plain_empty() { focus plain "clear=1&"; begin && sleep 6 && finish; events; verdict plain_empty "$(text plain)" "$said" placed; }
+plain_text() { focus plain "clear=1&set=plain&text=Existing text.&"; begin && sleep 6 && finish; events; verdict plain_text "$(text plain)" "Existing text\. $said" placed; }
+single_text() { focus single "clear=1&set=single&text=Existing text.&"; begin && sleep 6 && finish; events; verdict single_text "$(text single)" "Existing text\. $said" placed; }
 # The field shows no marked text. Before, an empty one read as sent and a filled one took nothing.
 nomark_empty() { focus nomark "clear=1&"; begin && sleep 6 && finish; events; verdict nomark_empty "$(text nomark)" "$said" mark_refused; }
 nomark_text() { focus nomark "clear=1&set=nomark&text=Existing text.&"; begin && sleep 6 && finish; events; verdict nomark_text "$(text nomark)" "Existing text\. $said" mark_refused; }

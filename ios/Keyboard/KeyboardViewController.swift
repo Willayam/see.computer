@@ -754,24 +754,40 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// Marked text is the one edit a host answers. A host that takes none sends the field
-    /// back as it was, within moments, and the take then goes in as plain text.
+    /// back as it was, within moments, and the take then goes in as plain text. A host that
+    /// takes it says nothing, so once it has had its time the field's own report settles it.
     private func awaitHost(_ placing: Placing) {
         self.placing = placing
-        let deadline = DispatchWorkItem { [weak self] in self?.settlePlacing() }
+        let deadline = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.settlePlacing(confirmed: self.fieldReport(on: placing) == .placed)
+        }
         placingDeadline = deadline
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.hostAnswers, execute: deadline)
+    }
+
+    /// What the field shows of a take's final words, or nil once the caret is somewhere else.
+    private func fieldReport(on placing: Placing) -> HostContext.Reply? {
+        let proxy = textDocumentProxy
+        guard isActive, SeeDocumentIdentifier(proxy) == placing.field, proxy.selectedText?.isEmpty != false
+        else { return nil }
+        return HostContext.reply(to: placing.text, before: placing.before, after: placing.after,
+                                 now: proxy.documentContextBeforeInput, nowAfter: proxy.documentContextAfterInput,
+                                 hasText: proxy.hasText)
     }
 
     private func checkPlacing() {
         guard let placing, let id = placing.take.start?.id else { return }
         let proxy = textDocumentProxy
-        guard isActive, SeeDocumentIdentifier(proxy) == placing.field, proxy.selectedText?.isEmpty != false
-        else { return settlePlacing() }
-        switch HostContext.reply(to: placing.text, before: placing.before, after: placing.after,
-                                 now: proxy.documentContextBeforeInput, nowAfter: proxy.documentContextAfterInput,
-                                 hasText: proxy.hasText) {
+        switch fieldReport(on: placing) {
         case .placed: return settlePlacing(confirmed: true)
-        case .uncertain: return settlePlacing()
+        case .uncertain:
+            Diagnostics.log("placing_uncertain", [
+                "before": placing.before?.count ?? -1, "now": proxy.documentContextBeforeInput?.count ?? -1,
+                "text": placing.text.count,
+            ])
+            return settlePlacing()
+        case nil: return settlePlacing()
         case .refused: break
         }
         self.placing = nil
@@ -784,8 +800,8 @@ final class KeyboardViewController: UIInputViewController {
         DispatchQueue.main.async { [weak self] in self?.settleField() }
     }
 
-    /// The host raised no objection in time, or the user typed on, or the keyboard is
-    /// leaving. A refusal that comes after any of those can no longer be acted on.
+    /// The host had its time, or the user typed on, or the keyboard is leaving. A refusal
+    /// that comes after any of those can no longer be acted on.
     private func settlePlacing(confirmed: Bool = false) {
         guard let placing, let id = placing.take.start?.id else { return }
         self.placing = nil
