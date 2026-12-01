@@ -6,6 +6,12 @@ struct Caret: Equatable {
     let before: String
     let after: String?
 
+    init(field: UUID, before: String, after: String?) {
+        self.field = field
+        self.before = before
+        self.after = after
+    }
+
     init?(_ proxy: UITextDocumentProxy) {
         // Some hosts report an empty field as no context rather than as an empty string.
         guard proxy.selectedText?.isEmpty != false,
@@ -15,6 +21,18 @@ struct Caret: Equatable {
         self.before = before
         after = proxy.documentContextAfterInput
     }
+}
+
+/// A correction the user can take back while the caret sits right after the corrected text or its separator.
+struct AppliedCorrection {
+    let end: Caret
+    let corrected: String
+    let original: String
+    let separator: String
+
+    var afterSeparator: Caret { Caret(field: end.field, before: end.before + separator, after: end.after) }
+
+    func holds(_ caret: Caret?) -> Bool { caret == end || caret == afterSeparator }
 }
 
 struct Tap: Equatable {
@@ -53,7 +71,7 @@ final class Typist {
     private var lastLetter: Caret?
     private var suggestionSpace: Caret?
     private var pendingSpace: Caret?
-    private var lastCorrection: (caret: Caret, inserted: String, original: String)?
+    private var appliedCorrection: AppliedCorrection?
     struct HeldWord {
         let input: WordInput
         let taps: TapTrail
@@ -184,7 +202,6 @@ final class Typist {
         trail = TapTrail()
         lastSpace = nil
         lastLetter = nil
-        lastCorrection = nil
         suggestionSpace = nil
         pendingSpace = nil
     }
@@ -230,6 +247,24 @@ final class Typist {
         }
     }
 
+    func revertible(in proxy: UITextDocumentProxy) -> String? {
+        guard let correction = appliedCorrection, correction.holds(Caret(proxy)) else { return nil }
+        return correction.original
+    }
+
+    func revert(in proxy: UITextDocumentProxy) {
+        guard let correction = appliedCorrection, let caret = Caret(proxy), correction.holds(caret) else { return }
+        let separator = caret == correction.end ? "" : correction.separator
+        appliedCorrection = nil
+        forget()
+        for _ in separator { proxy.deleteBackward() }
+        replaceSuffix(correction.corrected, with: correction.original, in: proxy)
+        if let input = WordInput(proxy), input.word == correction.original, let end = Caret(proxy) {
+            committed?(input, TapTrail(end: end), correction.original, true)
+        }
+        if !separator.isEmpty { proxy.insertText(separator) }
+    }
+
     func type(_ output: String, at point: CGPoint?, in proxy: UITextDocumentProxy, layout: KeyLayout? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         if output.count == 1, output.first?.isLetter == true, needsSpace(at: Caret(proxy)) {
             let swipe = precedingSwipe
@@ -247,6 +282,10 @@ final class Typist {
         let followsLetter = caret != nil && caret == lastLetter
         let punctuation = output.count == 1 && ".,!?;:".contains(output)
         let removeSpace = punctuation && caret != nil && caret == suggestionSpace && caret?.before.last == " "
+        if let correction = appliedCorrection, correction.end == caret,
+           output.first.map(WordInput.wordCharacter) == true {
+            appliedCorrection = nil
+        }
         forget()
         if output == " ", let previousSpace, now - previousSpace.time < 0.45, caret == previousSpace.caret {
             replaceSuffix(" ", with: ". ", in: proxy)
@@ -272,11 +311,16 @@ final class Typist {
         if let input, let replacement = joint ?? correction {
             let prefix = swipePrefix ?? (joint == nil ? "" : previousWord!.output + " ")
             let inserted = replacement + output
-            replaceSuffix(prefix + input.word, with: inserted, in: proxy)
-            if let end = Caret(proxy), end.before.hasSuffix(inserted) {
-                let originalPrefix = swipePrefix ?? (joint == nil ? "" : previousWord!.input.word + " ")
-                let original = originalPrefix + input.word
-                if replacement != original { lastCorrection = (end, inserted, original) }
+            let replaced = prefix + input.word
+            replaceSuffix(replaced, with: inserted, in: proxy)
+            let originalPrefix = swipePrefix ?? (joint == nil ? "" : previousWord!.input.word + " ")
+            let original = originalPrefix + input.word
+            if replacement != replaced {
+                appliedCorrection = nil
+                if replacement != original, let end = Caret(proxy), end.before.hasSuffix(inserted) {
+                    let anchor = Caret(field: end.field, before: String(end.before.dropLast(output.count)), after: end.after)
+                    appliedCorrection = AppliedCorrection(end: anchor, corrected: replacement, original: original, separator: output)
+                }
             }
         } else {
             proxy.insertText(output == "’" && proxy.smartQuotesType == .no ? "'" : output)
@@ -312,6 +356,7 @@ final class Typist {
     }
 
     func delete(in proxy: UITextDocumentProxy) {
+        if let correction = appliedCorrection, correction.end == Caret(proxy) { appliedCorrection = nil }
         if let edit = swipeEdit, edit.caret == Caret(proxy) {
             let undo = swipeUndo
             forget()
@@ -334,18 +379,13 @@ final class Typist {
         }
         let prior = trail
         let owned = prior.end != nil && prior.end == Caret(proxy)
-        let correction = lastCorrection
         forget()
-        if let correction, correction.caret == Caret(proxy) {
-            replaceSuffix(correction.inserted, with: correction.original, in: proxy)
-        } else {
-            proxy.deleteBackward()
-            if owned, prior.taps.count > 1, let end = Caret(proxy), let start = prior.end,
-               start.field == end.field, start.after == end.after, start.before.dropLast() == end.before {
-                trail = prior
-                trail.taps.removeLast()
-                trail.end = end
-            }
+        proxy.deleteBackward()
+        if owned, prior.taps.count > 1, let end = Caret(proxy), let start = prior.end,
+           start.field == end.field, start.after == end.after, start.before.dropLast() == end.before {
+            trail = prior
+            trail.taps.removeLast()
+            trail.end = end
         }
     }
 

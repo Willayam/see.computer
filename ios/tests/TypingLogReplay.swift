@@ -30,7 +30,7 @@ private func keptSpan(_ events: [PhoneEvent], index: Int, prefix: String, insert
     var span = inserted
     var previous = events[index].a
     for event in events.dropFirst(index + 1) {
-        guard ["key", "pick", "delete"].contains(event.e), event.b == previous,
+        guard ["key", "pick", "delete", "revert"].contains(event.e), event.b == previous,
               let after = event.a, let visible = visiblePrefix(anchor, in: after) else { break }
         anchor = visible
         previous = after
@@ -154,11 +154,16 @@ func replayPhone(_ path: String) async throws {
             }
         case "delete":
             typist.delete(in: field)
+        case "revert":
+            if let original = event.w, typist.revertible(in: field) == original {
+                typist.revert(in: field)
+            }
         default:
             typist.forget()
             field.text = event.a ?? ""
         }
-        let boundary = event.e == "pick" || (event.e == "key" && event.o?.first.map { !WordInput.wordCharacter($0) } == true)
+        let boundary = event.e == "pick" || event.e == "revert" ||
+            (event.e == "key" && event.o?.first.map { !WordInput.wordCharacter($0) } == true)
         let unfinished = event.e == "key" && (index + 1 == events.count || ["delete", "hide", "move", "field", "swipe"].contains(events[index + 1].e))
         guard boundary || unfinished, let after = event.a else { continue }
         let base = boundary ? before : after

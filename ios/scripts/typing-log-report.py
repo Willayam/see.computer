@@ -32,9 +32,13 @@ def main():
 
     fields = Counter()
     corrections, undone, retyped, swipes = [], [], [], []
+    reverts = 0
     deleting = None  # (word before the deletes began, context)
     for e in events:
         kind = e["e"]
+        if kind == "revert":
+            reverts += 1
+            deleting = None
         if kind == "field":
             fields[(e.get("host") or "?", KEYBOARD.get(e["keyboard"], e["keyboard"]), TRAIT.get(e["autocorrect"], e["autocorrect"]),
                     CAP.get(e["autocap"], e["autocap"]), e.get("content") or "-", "corrects" if e["corrects"] else "NO CORRECTION")] += 1
@@ -72,6 +76,7 @@ def main():
     print(f"\nCorrections the user undid with delete ({len(undone)}):")
     for was, back, context in undone[-40:]:
         print(f"  {was!r} -> {back!r}   …{context}")
+    print(f"\nCorrections the user undid from the suggestion strip ({reverts})")
     print(f"\nWords deleted and retyped ({len(retyped)}):")
     for first, second, context in retyped[-60:]:
         print(f"  {first!r} -> {second!r}   …{context}")
