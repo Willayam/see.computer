@@ -37,6 +37,8 @@ enum DraftChecks {
         try partialDraftsKeepTheWholeTake()
         manualEditsKeepWholeWords()
         hostsThatReportOnlyTheEnd()
+        aLongDraftAfterTheKeyboardComesBack()
+        aHandoffComesBackUnderANewIdentifier()
         refusals()
         try everyWaitingTakeIsKept()
         try theLedgerSettlesEachTakeOnce()
@@ -118,7 +120,8 @@ enum DraftChecks {
         precondition(!String(decoding: handoffData, as: UTF8.self).contains("hello"))
         let direct = Handoff(asked: start.asked, host: "example.host", start: start)
         precondition(direct.returning(to: target("hello"), in: "example.host") == .start)
-        precondition(direct.returning(to: target("hello", field: other), in: "example.host") == .ask)
+        precondition(direct.returning(to: target("hello", field: other), in: "example.host") == .start)
+        precondition(direct.returning(to: target("hello there", field: other), in: "example.host") == .ask)
         precondition(direct.returning(to: target("hello"), in: "another.host") == .wait)
         precondition(direct.returning(to: nil, in: "example.host") == .wait)
         precondition(direct.returning(to: target("hello"), in: "example.host",
@@ -246,8 +249,12 @@ enum DraftChecks {
         let tail = "Phi chi psi omega and the tail."
         precondition(placement(draft, "Existing" + draft.text, field: other, ownsMark: false, mayHaveMoved: true) == .committed)
         precondition(placement(draft, "Other" + draft.text, field: other, ownsMark: false, mayHaveMoved: true) == nil)
-        precondition(placement(draft, tail, field: other, ownsMark: false, mayHaveMoved: true) == nil)
-        precondition(!draft.canErase(before: tail))
+        precondition(placement(draft, tail, field: other, ownsMark: false, mayHaveMoved: true) == .committed,
+                     "A host that reports only the draft's last sentence still shows the take's own words")
+        precondition(draft.canErase(before: tail))
+        precondition(placement(draft, "the tail.", field: other, ownsMark: false, mayHaveMoved: true) == nil,
+                     "A few words are too little to know another field by")
+        precondition(placement(draft, "Psi omega and a different tail.", field: other, ownsMark: false, mayHaveMoved: true) == nil)
         precondition(draft.canErase(before: "Existing" + draft.text))
         precondition(placement(draft, tail, field: other, ownsMark: false) == nil, "Unless another take has words in that field")
         precondition(placement(draft, tail, after: "changed", field: other, ownsMark: false, mayHaveMoved: true) == nil)
@@ -283,6 +290,38 @@ enum DraftChecks {
         var legacy = draft
         legacy.committedBefore = nil
         precondition(placement(legacy, "Existing" + legacy.text, field: other, ownsMark: false, mayHaveMoved: true) == .committed)
+    }
+
+    /// Measured on a phone in T3 Code. The user scrolled mid-take, the keyboard came back under a new
+    /// field identifier, and the host reported the last 140 of the draft's 176 characters.
+    static func aLongDraftAfterTheKeyboardComesBack() {
+        let empty = target(nil, after: nil, hasText: false)
+        let words = "Okay, I'm trying the dictation now. I'm tapping dictate and I three say three to four sentences while it's recording. I'm scrolling the conversation"
+        let draft = Draft(start: tap(at: empty), before: nil, spacing: "", words: words)
+        let reported = String(draft.text.suffix(140))
+        precondition(placement(draft, reported, after: nil, field: other, ownsMark: false, mayHaveMoved: true) == .committed)
+        precondition(draft.canErase(before: reported))
+    }
+
+    /// Tapping Dictate with the mic off opens the app, and the keyboard comes back to the field
+    /// under a new identifier. Measured on a phone in T3 Code: the take waited for a second tap.
+    static func aHandoffComesBackUnderANewIdentifier() {
+        let handoff = Handoff(asked: Date(), host: "com.t3tools.t3code", start: tap(at: target("Existing text.")))
+        precondition(handoff.returning(to: target("Existing text.", field: other), in: "com.t3tools.t3code") == .start,
+                     "The same place in the same app, under the identifier iOS gives it on return")
+        precondition(handoff.returning(to: target("Existing text.", field: other), in: nil) == .start)
+        precondition(handoff.returning(to: target("Other text.", field: other), in: "com.t3tools.t3code") == .ask)
+        precondition(handoff.returning(to: target("Existing text.", selected: "text", field: other), in: "com.t3tools.t3code") == .ask)
+        precondition(handoff.returning(to: target("Existing text.", field: other), in: "com.apple.MobileSMS") == .wait)
+
+        let spot = target("Existing text.")
+        precondition(spot.matchesSpot(target("Existing text.", field: other)))
+        precondition(!spot.matchesSpot(target("Existing text.", after: "changed", field: other)))
+        precondition(!spot.matchesSpot(target("Existing text.", hasText: false)))
+        precondition(!spot.matchesSpot(nil))
+        let start = tap(at: spot)
+        let moved = start.anchored(at: target("Existing text.", field: other))
+        precondition(moved.id == start.id && moved.asked == start.asked && moved.target.field == other)
     }
 
     /// What a host that ignores marked text sends back after the final text went in as marked text.
