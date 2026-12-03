@@ -172,6 +172,24 @@ sent_midtake() {
     focus plain "clear=1&"; begin && words plain && sleep 1.5 && tell "clear=1" 1 && await transcript_delivered 20 && sleep 2; events
     verdict sent_midtake "$(text plain)" "" sent_seen
 }
+# The user closes the keyboard mid-take and then sends the message, which the keyboard cannot see.
+closed_sent() {
+    focus plain "clear=1&"; begin && words plain && sleep 1.5 && tell "blur=1" 1 && tell "clear=1" 1 && await take_stopped 6 && await transcript_delivered 20 && sleep 2; events
+    verdict closed_sent "$(text plain)" "" take_stopped
+}
+# The keyboard closes and is back at once. The take goes on.
+closed_reopened() {
+    focus plain "clear=1&"; begin && words plain && tell "focus=plain" 5
+    if saw take_stopped; then echo "FAIL closed_reopened: the take ended"; return 1; fi
+    finish && echo "PASS closed_reopened"
+}
+# The user closes the keyboard after having been in another app during the same take.
+switched_closed() {
+    focus plain "clear=1&"; begin && words plain && ad open com.apple.Preferences && sleep 6
+    if saw take_stopped; then echo "FAIL switched_closed: the take ended in the other app"; return 1; fi
+    front $host; showing; tell "blur=1" 1; await take_stopped 6; events
+    if saw take_stopped; then echo "PASS switched_closed"; else echo "FAIL switched_closed: still recording"; return 1; fi
+}
 cancelled() { focus plain "clear=1&set=plain&text=Existing text.&"; begin && words plain && tap "$cancel" && await take_cancelled 10 && sleep 2.5; verdict cancelled "$(text plain)" "Existing text\."; }
 # The take began on a selection the user then dropped, so it cannot be placed and is offered.
 offer() { focus plain "clear=1&set=plain&text=Existing words here&"; tell "select=plain" 1; begin && sleep 3 && tell "caret=plain" 0.5 && sleep 3 && finish; events; }
@@ -249,7 +267,7 @@ reopened() {
     note; shown=$(grep -c keyboard_shown "$log"); tell "clear=1&set=plain&text=$1&focus=plain" 0.5; showing; sleep 5; events
 }
 
-all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake cancelled offered dismissed reoffered returned overlapped away restarted legacy unanswered"
+all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away restarted legacy unanswered"
 case "${1:-}" in
     setup) udid="${2:?Pass the simulator UDID}"; setup ;;
     scenarios) echo "$all" | tr ' ' '\n' ;;
