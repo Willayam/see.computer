@@ -1,0 +1,921 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<title>Dictation review</title>
+<style>
+:root {
+  --bg: #fff; --raised: #f5f5f6; --line: #e2e2e5; --ink: #17171a; --quiet: #5c5c63;
+  --accent: #b23c0c; --on-accent: #fff; --tint: #b23c0c17;
+  --gutter: 20px; --target: 36px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151517; --raised: #202023; --line: #34343a; --ink: #f1f1f3; --quiet: #a3a3ac;
+    --accent: #ff9e6d; --on-accent: #26110a; --tint: #ff9e6d22;
+  }
+}
+@media (pointer: coarse), (max-width: 899px) { :root { --target: 44px; } }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, sans-serif; }
+[hidden] { display: none !important; }
+button, input, textarea { font: inherit; color: inherit; }
+button { border: 0; background: none; padding: 0; min-height: var(--target); border-radius: 8px; cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+button:disabled { opacity: .4; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+kbd { font: inherit; font-size: 12px; color: var(--quiet); }
+.main kbd { color: inherit; font-weight: 400; margin-left: 6px; }
+.plain { padding: 0 10px; color: var(--quiet); font-size: 15px; }
+@media (hover: hover) { .plain:hover { color: var(--ink); } }
+.box { padding: 0 14px; border: 1px solid var(--line); font-size: 15px; white-space: nowrap; }
+.main { padding: 0 18px; background: var(--accent); color: var(--on-accent); font-weight: 600; white-space: nowrap; }
+h2 { margin: 0 0 8px; font-size: 13px; font-weight: 500; color: var(--quiet); }
+
+header { border-bottom: 1px solid var(--line); padding: max(8px, env(safe-area-inset-top)) calc(var(--gutter) - 10px) 8px; }
+header div { display: flex; align-items: center; gap: 4px; max-width: 1180px; margin: 0 auto; }
+#progress { flex: 1; min-width: 0; margin: 0; padding: 0 10px; font-size: 15px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+#progress b { font-weight: 600; color: var(--ink); }
+main { max-width: calc(1160px + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter) 40px; }
+.notice { display: flex; align-items: center; gap: 12px; margin: 16px 0 0; padding: 4px 4px 4px 14px;
+  background: var(--raised); border-radius: 10px; font-size: 15px; }
+.notice span { flex: 1; padding: 8px 0; }
+#meta { margin: 20px 0 0; font-size: 14px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+#meta b { font-weight: 500; color: var(--accent); }
+
+.player { display: flex; align-items: center; gap: 8px; }
+.player button { min-width: 44px; min-height: 44px; }
+.player .box { padding: 0 10px; font-variant-numeric: tabular-nums; }
+#play { border-radius: 50%; background: var(--ink); color: var(--bg); display: grid; place-items: center; flex: none; }
+#seek { flex: 1; min-width: 60px; height: var(--target); margin: 0; appearance: none; background: none; cursor: pointer; }
+#seek::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent) var(--played, 0%), var(--line) var(--played, 0%)); }
+#seek::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line); }
+#seek::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
+#seek::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%; background: var(--accent); }
+#seek::-moz-range-thumb { border: 0; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); }
+#replay svg { display: none; vertical-align: middle; }
+#time { font-size: 14px; color: var(--quiet); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dock { position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; padding: 12px 0; background: var(--bg); }
+.dock .player { flex: 1; }
+.scrub { flex: 1; display: flex; align-items: center; gap: 12px; }
+.dock .main { display: none; }
+
+.cols { display: grid; gap: 32px; }
+#compare { font-size: 20px; line-height: 1.6; color: var(--quiet); overflow-wrap: anywhere; }
+.sentence + .sentence { margin-top: .5em; }
+.slot { display: inline-flex; flex-direction: column; align-items: flex-start; vertical-align: baseline; gap: 3px;
+  max-width: 100%; margin: 2px 1px; }
+.slot.long { display: flex; margin: 6px 0; }
+.variant { min-height: 30px; padding: 0 7px; border-radius: 6px; background: var(--tint); color: var(--ink);
+  text-align: left; line-height: 1.4; max-width: 100%; }
+.variant[aria-pressed=true] { box-shadow: inset 0 -2.5px var(--accent); border-radius: 6px 6px 2px 2px; }
+@media (hover: hover) { .variant:hover { box-shadow: inset 0 0 0 1.5px var(--accent); } }
+.shared { color: var(--quiet); }
+.who { margin-left: 6px; font-size: 12px; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.blank { display: inline-block; width: 2em; border-bottom: 2px dotted var(--quiet); }
+.partial { text-decoration: underline dotted var(--accent) 1.5px; text-underline-offset: 5px; }
+.tag { font-size: 13px; color: var(--accent); white-space: nowrap; margin-right: 5px; }
+.apart { margin-top: 18px; color: var(--ink); }
+.apart .tag { display: block; }
+.empty { color: var(--quiet); }
+.empty .who { margin: 0; }
+
+#groups { margin-top: 28px; }
+#groups ol { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+#groups li { border-bottom: 1px solid var(--line); }
+.group { display: grid; grid-template-columns: 30px 1fr; column-gap: 12px; align-items: center; width: 100%;
+  min-height: 52px; padding: 8px 0; text-align: left; border-radius: 0; }
+.group .num { grid-row: span 2; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px;
+  border: 1px solid var(--line); font-size: 14px; font-variant-numeric: tabular-nums; }
+.group[aria-pressed=true] .num { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.group .src { font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+.group .words { font-size: 14px; color: var(--quiet); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) { .group:hover .num { border-color: var(--accent); } }
+
+#editor { display: block; width: 100%; min-height: 132px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--raised); font-size: 19px; line-height: 1.6; resize: none; overflow: hidden; }
+#editor:focus { outline: 2px solid var(--accent); outline-offset: -1px; background: var(--bg); }
+#editor::placeholder { color: var(--quiet); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.langs { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.langs button { padding: 0 12px; border-radius: 0; font-size: 15px; color: var(--quiet); }
+.langs button + button { border-left: 1px solid var(--line); }
+.langs button[aria-pressed=true] { background: var(--tint); color: var(--accent); font-weight: 600; }
+.actions .main { min-height: 44px; flex: 1; }
+.actions .box { min-height: 44px; }
+.break { flex-basis: 100%; }
+#keys { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); columns: 4 220px; font-size: 14px; color: var(--quiet); }
+#keys p { margin: 0 0 6px; break-inside: avoid; display: flex; gap: 10px; }
+#keys kbd { flex: none; width: 104px; font-size: 14px; color: var(--ink); }
+#done { padding: 15vh 0; text-align: center; color: var(--quiet); }
+#done p { margin: 0 0 20px; font-size: 20px; color: var(--ink); text-wrap: balance; }
+
+#toast { position: fixed; z-index: 5; left: 50%; bottom: 28px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
+  width: max-content; max-width: calc(100vw - 32px); padding: 4px 18px; border-radius: 12px; background: var(--ink); color: var(--bg); font-size: 15px; }
+#toast span { padding: 8px 0; }
+#toast button { padding: 0 10px; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
+dialog { width: min(720px, 100vw); height: min(760px, 100dvh); max-width: none; max-height: none; padding: 0; border: 1px solid var(--line);
+  border-radius: 14px; background: var(--bg); color: var(--ink); }
+dialog::backdrop { background: #0007; }
+dialog[open] { display: flex; flex-direction: column; }
+.sheethead { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px; border-bottom: 1px solid var(--line); }
+#find { flex: 1; min-width: 160px; min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
+.tabs { display: flex; gap: 4px; width: 100%; }
+.tabs button { flex: 1; min-height: 44px; font-size: 15px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.tabs button[aria-pressed=true] { background: var(--tint); color: var(--accent); font-weight: 600; }
+#rows { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 0 14px 14px; }
+.row { display: block; width: 100%; padding: 10px 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left; }
+.row .top { font-size: 13px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.row .text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row[aria-current=true] .text { color: var(--accent); }
+
+@media (min-width: 900px) {
+  :root { --gutter: 40px; }
+  .cols { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 56px; }
+  .edit { position: sticky; top: 84px; align-self: start; }
+  .group { grid-template-columns: 30px minmax(0, 1fr); }
+}
+@media (max-width: 899px) {
+  body { padding-bottom: 150px; }
+  .dock { position: fixed; inset: auto 0 var(--keyboard, 0px) 0; padding: 4px 16px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+  .dock .player { flex-wrap: wrap; }
+  .dock .scrub { order: -1; flex: 1 0 100%; }
+  .dock .main { display: block; flex: 1; min-height: 48px; padding: 0 8px; }
+  .player button { min-height: 48px; }
+  .player button { min-width: 48px; padding: 0; }
+  #play { width: 48px; }
+  #replay svg { display: inline; }
+  #replay span { display: none; }
+  .cols { margin-top: 14px; }
+  .desktop, #keys, .box kbd, .plain kbd { display: none !important; }
+  #compare { font-size: 19px; }
+  .variant { min-height: 44px; padding: 0 9px; }
+  .group { min-height: 60px; }
+  .actions .box { margin-left: auto; }
+  .langs button { padding: 0 11px; }
+  #toast { bottom: calc(126px + var(--keyboard, 0px) + env(safe-area-inset-bottom)); }
+  dialog { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <p id="progress"></p>
+    <button class="plain" id="undo">Undo <kbd>U</kbd></button>
+    <button class="plain" id="open">Clips <kbd>G</kbd></button>
+  </div>
+</header>
+<main>
+  <div class="notice" id="rule" hidden>
+    <span>Write what you said, in the language you said it, spelled the way you want it written, without um and uh.</span>
+    <button class="plain" id="dismiss">Dismiss</button>
+  </div>
+  <div class="notice" id="news" hidden>
+    <span>New transcripts arrived for this clip.</span><button class="plain" id="shownews">Show them</button>
+  </div>
+  <div id="done" hidden><p></p><button class="box" id="spot" hidden>Spot check the ones that agree</button></div>
+  <div id="work" hidden>
+    <p id="meta"></p>
+    <div class="dock">
+      <div class="player">
+        <button id="play" aria-label="Play"><svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M5 2.5v13l10.5-6.5z"/></svg></button>
+        <button class="box" id="replay" aria-label="Replay"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 3v3.8h3.8M3.8 6.6A6 6 0 1 1 3 9.6"/></svg><span>Replay <kbd>R</kbd></span></button>
+        <button class="box" id="back" aria-label="Back 2 seconds">−2 s <kbd>B</kbd></button>
+        <button class="box" id="slow" aria-label="Playback speed"><span>1×</span> <kbd>S</kbd></button>
+        <div class="scrub"><input type="range" id="seek" min="0" max="1" step="0.01" value="0" aria-label="Position"><span id="time"></span></div>
+        <button class="main save">Save and next</button>
+      </div>
+    </div>
+    <div class="cols">
+      <div>
+        <h2 id="comparehead"></h2>
+        <div id="compare"></div>
+        <div id="groups"><h2>Start from</h2><ol></ol></div>
+      </div>
+      <div class="edit">
+        <h2>What you said</h2>
+        <textarea id="editor" aria-label="What you said" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
+          placeholder="Pick a version, or type"></textarea>
+        <div class="actions">
+          <div class="langs" role="group" aria-label="Language">
+            <button data-lang="sv">Swedish</button><button data-lang="en">English</button><button data-lang="mixed">Mixed</button>
+          </div>
+          <kbd class="desktop">L</kbd>
+          <span class="break desktop"></span>
+          <button class="main save desktop">Save and next <kbd>⌘ Enter</kbd></button>
+          <button class="box" id="unusable">Unusable <kbd>X</kbd></button>
+        </div>
+      </div>
+    </div>
+    <div id="keys" aria-label="Keyboard shortcuts"></div>
+  </div>
+</main>
+<div id="toast" role="status" hidden><span></span><button hidden></button></div>
+<dialog id="sheet" aria-label="Clips">
+  <div class="sheethead">
+    <input id="find" placeholder="Find by id or words" aria-label="Find by id or words" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button class="box" id="close">Close</button>
+    <div class="tabs">
+      <button data-tab="differ"></button><button data-tab="agree"></button><button data-tab="reviewed"></button>
+    </div>
+  </div>
+  <div id="rows"></div>
+</dialog>
+<audio id="audio" preload="auto"></audio>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const editor = $('editor'), audio = $('audio'), sheet = $('sheet');
+const stored = (box, key, value) => {
+  try {
+    if (value === undefined) return JSON.parse(box().getItem(key));
+    if (value === null) box().removeItem(key); else box().setItem(key, JSON.stringify(value));
+  } catch { return null; }
+};
+const session = (key, value) => stored(() => sessionStorage, key, value);
+const local = (key, value) => stored(() => localStorage, key, value);
+
+/* ---- Alignment -------------------------------------------------------- */
+
+const fold = text => text.normalize('NFC').toLowerCase().replace(/\p{P}+/gu, '');
+const ENDING = /[.,!?…:;]+$/;
+
+// Words with their place in the text. A lone dash or quote belongs to the word before it.
+function tokenize(text) {
+  const out = [];
+  for (const match of text.matchAll(/\S+/g)) {
+    const norm = fold(match[0]), end = match.index + match[0].length;
+    if (norm) out.push({norm, start: match.index, end});
+    else if (out.length) out[out.length - 1].end = end;
+  }
+  return out;
+}
+
+// Needleman-Wunsch. Returns [i, j] pairs in order, with -1 where one side has nothing.
+function align(n, m, score) {
+  const w = m + 1, best = new Float32Array((n + 1) * w), from = new Uint8Array((n + 1) * w);
+  for (let i = 1; i <= n; i++) { best[i * w] = -i; from[i * w] = 1; }
+  for (let j = 1; j <= m; j++) { best[j] = -j; from[j] = 2; }
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) {
+    const both = best[(i - 1) * w + j - 1] + score(i - 1, j - 1);
+    const up = best[(i - 1) * w + j] - 1, left = best[i * w + j - 1] - 1;
+    const at = i * w + j;
+    if (both >= up && both >= left) { best[at] = both; from[at] = 0; }
+    else if (up >= left) { best[at] = up; from[at] = 1; }
+    else { best[at] = left; from[at] = 2; }
+  }
+  const pairs = [];
+  for (let i = n, j = m; i || j;) {
+    const step = from[i * w + j];
+    if (step === 0) pairs.push([--i, --j]);
+    else if (step === 1) pairs.push([--i, -1]);
+    else pairs.push([-1, --j]);
+  }
+  return pairs.reverse();
+}
+
+function similarity(a, b) {
+  const left = new Map();
+  for (const t of a) left.set(t.norm, (left.get(t.norm) || 0) + 1);
+  let shared = 0;
+  for (const t of b) if (left.get(t.norm) > 0) { shared++; left.set(t.norm, left.get(t.norm) - 1); }
+  return 2 * shared / (a.length + b.length);
+}
+
+const LEFT_OUT = 4;   // A group that lacks this many words in a row skipped a stretch.
+
+// Line the groups up word by word. Returns the columns, the sentences to draw, and the groups too
+// different to line up at all, such as a translation.
+function build(groups) {
+  const tokens = groups.map(g => tokenize(g.text));
+  const full = tokens.map((t, i) => i).filter(i => tokens[i].length);
+  const view = {tokens, columns: [], sentences: [], slots: [], apart: [], empty: tokens.map((t, i) => i).filter(i => !tokens[i].length)};
+  if (!full.length) return view;
+  const weight = i => groups[i].sources.length;
+  const centrality = i => full.reduce((sum, j) => sum + similarity(tokens[i], tokens[j]) * weight(j), 0);
+  const scores = new Map(full.map(i => [i, centrality(i)]));
+  const middle = full.reduce((a, b) => scores.get(b) > scores.get(a) ? b : a);
+  const near = new Map(full.map(i => [i, similarity(tokens[middle], tokens[i])]));
+  view.apart = full.filter(i => near.get(i) < 0.4 && Math.max(tokens[i].length, tokens[middle].length) >= 8);
+  const order = full.filter(i => !view.apart.includes(i)).sort((a, b) => near.get(b) - near.get(a));
+
+  let columns = [];
+  for (const g of order) {
+    const row = tokens[g];
+    const pairs = align(columns.length, row.length, (c, t) =>
+      columns[c].words.has(row[t].norm) ? 2 + 2 * columns[c].words.get(row[t].norm) / columns[c].total : -1);
+    columns = pairs.map(([c, t]) => {
+      const column = c < 0 ? {at: new Map(), words: new Map(), total: 0, skipped: new Set()} : columns[c];
+      if (t >= 0) {
+        column.at.set(g, t);
+        column.words.set(row[t].norm, (column.words.get(row[t].norm) || 0) + weight(g));
+        column.total += weight(g);
+      }
+      return column;
+    });
+  }
+  const members = order.slice().sort((a, b) => a - b);
+
+  // A long gap between words that match is a stretch the group left out, not many single differences.
+  const matches = (c, g) => c < 0 || c >= columns.length ||
+    (columns[c].at.has(g) && columns[c].words.get(tokens[g][columns[c].at.get(g)].norm) > weight(g));
+  for (const g of members) for (let c = 0; c < columns.length; c++) {
+    if (columns[c].at.has(g)) continue;
+    let end = c;
+    while (end < columns.length && !columns[end].at.has(g)) end++;
+    if (end - c >= LEFT_OUT && matches(c - 1, g) && matches(end, g))
+      for (let k = c; k < end; k++) columns[k].skipped.add(g);
+    c = end;
+  }
+  for (const column of columns)
+    column.common = column.words.size === 1 && members.every(g => column.at.has(g) || column.skipped.has(g));
+
+  const raw = (g, c0, c1) => {
+    let first = -1, last = -1;
+    for (let c = c0; c <= c1; c++) if (columns[c].at.has(g)) { if (first < 0) first = columns[c].at.get(g); last = columns[c].at.get(g); }
+    return first < 0 ? '' : groups[g].text.slice(tokens[g][first].start, tokens[g][last].end);
+  };
+  const skippedKey = c => [...columns[c].skipped].sort((a, b) => a - b).join();
+  const closes = (c0, c1) => {
+    let yes = 0, all = 0;
+    for (const g of members) {
+      const text = raw(g, c0, c1);
+      if (text) { all++; if (/[.!?…]\P{L}*$/u.test(text)) yes++; }
+    }
+    return yes * 2 >= all;
+  };
+  let sentence = [];
+  for (let c = 0; c < columns.length;) {
+    let end = c;
+    if (columns[c].common) {
+      while (end + 1 < columns.length && columns[end + 1].common && skippedKey(end + 1) === skippedKey(c) && !closes(end, end)) end++;
+      const g = members.find(m => columns[c].at.has(m));
+      sentence.push({text: raw(g, c, end), skipped: [...columns[c].skipped]});
+    } else {
+      while (end + 1 < columns.length && !columns[end + 1].common) end++;
+      const variants = new Map();
+      const skipped = members.filter(g => { for (let k = c; k <= end; k++) if (!columns[k].skipped.has(g)) return false; return true; });
+      for (const g of members) {
+        if (skipped.includes(g)) continue;
+        const text = raw(g, c, end), norm = tokenize(text).map(t => t.norm).join(' ');
+        if (!variants.has(norm)) variants.set(norm, {norm, text, groups: [], words: []});
+        variants.get(norm).groups.push(g);
+      }
+      // Inside a longer variant, the words that most groups share stay quiet, unless they are the whole variant.
+      const present = members.length - skipped.length;
+      for (const {groups: [g], words} of variants.values()) for (let k = c; k <= end; k++) {
+        if (!columns[k].at.has(g)) continue;
+        const norm = tokens[g][columns[k].at.get(g)].norm;
+        const sharing = members.filter(m => columns[k].at.has(m) && tokens[m][columns[k].at.get(m)].norm === norm).length;
+        words.push({text: raw(g, k, k), shared: sharing > 1 && sharing * 2 > present});
+      }
+      const slot = {c0: c, c1: end, variants: [...variants.values()], skipped};
+      view.slots.push(slot);
+      sentence.push(slot);
+    }
+    if (closes(c, end) && columns.length > 24) { view.sentences.push(sentence); sentence = []; }
+    c = end + 1;
+  }
+  if (sentence.length) view.sentences.push(sentence);
+  view.columns = columns;
+  view.members = members;
+  return view;
+}
+
+// Find each slot in the editor text. A slot is found only when the words on both sides of it,
+// which every group agrees on, are still there.
+function locate(view, text) {
+  const words = tokenize(text), {columns} = view, place = new Array(columns.length).fill(-1);
+  for (const [c, t] of align(columns.length, words.length, (c, t) => columns[c].words.has(words[t].norm) ? (columns[c].common ? 3 : 2) : -1))
+    if (c >= 0 && t >= 0 && columns[c].words.has(words[t].norm)) place[c] = t;
+  return view.slots.map(slot => {
+    const left = slot.c0 - 1, right = slot.c1 + 1;
+    if ((left >= 0 && place[left] < 0) || (right < columns.length && place[right] < 0)) return null;
+    const first = left < 0 ? 0 : place[left] + 1, last = right < columns.length ? place[right] : words.length;
+    const longest = Math.max(...slot.variants.map(v => tokenize(v.text).length));
+    if (last - first > longest + 3) return null;
+    return {start: left < 0 ? 0 : words[place[left]].end, end: right < columns.length ? words[place[right]].start : text.length,
+      norm: words.slice(first, last).map(t => t.norm).join(' ')};
+  });
+}
+
+function swapped(view, slot, variant, text, at) {
+  const current = text.slice(at.start, at.end).trim();
+  let start = at.start, word = variant.text.replace(ENDING, '');
+  let ending = ((current || variant.text).match(ENDING) || [''])[0];
+  if (!current && slot.c0 > 0) {
+    // The word goes in where there was none. Move a full stop that closed the text before it.
+    const before = text.slice(0, start).match(ENDING), g = variant.groups[0], t = view.columns[slot.c0 - 1].at.get(g);
+    const own = t === undefined ? '' : state.clip.groups[g].text.slice(view.tokens[g][t].start, view.tokens[g][t].end);
+    if (before && !ENDING.test(own)) { start -= before[0].length; ending = before[0]; }
+  }
+  const head = text.slice(0, start).trimEnd(), tail = text.slice(at.end).trimStart();
+  if ((!head || /[.!?…]$/.test(head)) && /^\p{Lu}/u.test(current)) word = word.charAt(0).toUpperCase() + word.slice(1);
+  if (!word) return head + ending + (head && tail ? ' ' : '') + tail;
+  return head + (head ? ' ' : '') + word + ending + (tail ? ' ' : '') + tail;
+}
+
+/* ---- Language --------------------------------------------------------- */
+
+const SV = new Set(('och att det jag är inte som på med den vi du har kan ska så men om till av en ett nu här då när från eller vad mig dig sig ' +
+  'min din de dem han hon var vara blir bli måste vill får fick gör göra också bara lite mycket där sen sedan efter innan igen någon något ' +
+  'några alla hur varför ju nog väl ja nej hej tack okej under över utan mellan kommer').split(' '));
+const EN = new Set(('the and to is of that you it with this we are be so not what have do can if my your was were will would should could ' +
+  'they there from about just then when how why which an or but as at by i a its im dont lets like need want get make now here please ' +
+  'before after into out up test quick see these those our their them not know think look take any some ' +
+  'pull request branch merge commit deploy staging release review feature feedback update meeting call standup rollout revert keyboard ' +
+  'extension prompt agent build main frame thread server client issue ticket design launch rebase').split(' '));
+const SHARED = new Set(['i', 'en', 'men', 'an', 'so', 'by', 'under', 'var', 'all', 'up']);
+
+function suggest(text) {
+  let sv = 0, en = 0;
+  for (const {norm} of tokenize(text)) {
+    if (SHARED.has(norm)) continue;
+    if (SV.has(norm) || /[åäö]/.test(norm)) sv++;
+    else if (EN.has(norm)) en++;
+  }
+  if (!sv && !en) return null;
+  if (Math.min(sv, en) >= 2 && Math.min(sv, en) / (sv + en) >= 0.1) return 'mixed';
+  return sv >= en ? 'sv' : 'en';
+}
+
+/* ---- State ------------------------------------------------------------ */
+
+const state = {
+  queue: {differ: [], agree: [], reviewed: [], readOnly: false},
+  list: 'differ',     // which list "next" walks
+  resume: null,       // the unreviewed clip to come back to after an undo
+  clip: null, view: null, basis: null, language: null, languageChosen: false, loaded: '',
+  place: [], busy: false, epoch: 0, opening: 0, ahead: null, tab: 'differ', shown: 100, speed: 1,
+};
+
+async function api(path, options) {
+  let response;
+  try { response = await fetch(path, options); } catch { throw new Error('The server does not answer. Your text stays in this tab.'); }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || 'The server answered ' + response.status + '.');
+  return body;
+}
+
+let toastTimer;
+function toast(text, label, action) {
+  const [span, button] = $('toast').children;
+  span.textContent = text;
+  button.hidden = !label;
+  button.textContent = label || '';
+  button.onclick = () => { $('toast').hidden = true; action(); };
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, label ? 8000 : 4000);
+}
+
+const ids = name => state.queue[name].map(row => row[0]);
+
+async function refreshQueue() {
+  const epoch = state.epoch;
+  const queue = await api('/api/queue');
+  if (epoch === state.epoch) state.queue = queue;   // else a save happened meanwhile, so this answer is old
+  drawProgress();
+  if (sheet.open) drawRows();
+}
+
+function drawProgress() {
+  const {differ, agree, reviewed, readOnly} = state.queue, node = $('progress');
+  node.replaceChildren(el('b', '', differ.length + ' left'),
+    ` · ${reviewed.length} reviewed · ${agree.length} agree${readOnly ? ' · read only' : ''}`);
+  for (const button of document.querySelectorAll('.save, #unusable')) button.disabled = readOnly;
+  $('undo').disabled = !reviewed.length;
+}
+
+function nextId() {
+  const list = ids(state.list), here = state.clip && state.clip.id, at = list.indexOf(here);
+  if (at >= 0) return list[at + 1] || list.find(id => id !== here) || null;
+  return list.includes(state.resume) ? state.resume : list[0] || null;
+}
+
+/* ---- One clip --------------------------------------------------------- */
+
+const audioUrl = clip => '/audio/' + clip.id + '.wav?v=' + clip.version;
+
+async function prepare(id) {
+  if (!id || (state.ahead && state.ahead.id === id)) return;
+  if (state.ahead && state.ahead.url) URL.revokeObjectURL(state.ahead.url);
+  const ahead = state.ahead = {id, clip: null, url: null};
+  try {
+    ahead.clip = await api('/api/clip/' + id);
+    const response = await fetch(audioUrl(ahead.clip));
+    if (response.ok && state.ahead === ahead) ahead.url = URL.createObjectURL(await response.blob());
+  } catch { /* The clip loads again when it opens. */ }
+}
+
+let blobUrl = null;
+async function show(id) {
+  keepDraft();
+  if (!id) return showDone();
+  const turn = ++state.opening, ahead = state.ahead && state.ahead.id === id ? state.ahead : null;
+  let clip = ahead && ahead.clip;
+  if (!clip) {
+    audio.pause();
+    try { clip = await api('/api/clip/' + id); } catch (error) { return toast(error.message); }
+    if (turn !== state.opening) return;
+  }
+  if (blobUrl) URL.revokeObjectURL(blobUrl);
+  blobUrl = null;
+  if (ahead) { blobUrl = ahead.url; state.ahead = null; }
+  state.clip = clip;
+  for (const name of ['differ', 'agree']) if (ids(name).includes(id)) { state.list = name; state.resume = id; }
+  history.replaceState(null, '', '#' + id);
+  const draft = session('draft:' + id), from = draft || clip.gold || {};
+  state.basis = from.basis || null;
+  state.language = from.language || null;
+  state.languageChosen = draft ? draft.languageChosen : Boolean(clip.gold && clip.gold.language);
+  state.loaded = clip.gold ? clip.gold.text : '';
+  $('done').hidden = $('news').hidden = true;
+  $('work').hidden = false;
+  draw();
+  setText(from.text || '', Boolean(draft));
+  scrollTo(0, 0);
+  editor.blur();
+  audio.src = blobUrl || audioUrl(clip);
+  audio.defaultPlaybackRate = audio.playbackRate = state.speed;
+  play();
+  prepare(nextId());
+}
+
+function showDone() {
+  state.opening++;
+  state.clip = null;
+  audio.pause();
+  audio.removeAttribute('src');
+  $('work').hidden = $('news').hidden = true;
+  $('done').hidden = false;
+  const {differ, agree, reviewed} = state.queue;
+  const left = differ.length ? differ.length + ' clips still differ.' : 'Every clip where the models differ is reviewed.';
+  $('done').firstElementChild.textContent = differ.length || agree.length || reviewed.length ? left : 'The corpus has no clips yet.';
+  $('spot').hidden = !differ.length && !agree.length;
+  $('spot').textContent = differ.length ? 'Go to them' : `Spot check the ${agree.length} where all agree`;
+  history.replaceState(null, '', location.pathname);
+}
+
+const length = seconds => {
+  const s = Math.floor(Math.max(0, seconds || 0));
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+};
+const when = at => {
+  const date = new Date(at);
+  return isNaN(date) ? '' : date.toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+};
+
+function draw() {
+  const {clip} = state;
+  state.view = build(clip.groups);
+  const meta = [when(clip.at), clip.app, clip.id].filter(Boolean).join(' · ');
+  $('meta').replaceChildren(meta);
+  if (clip.gold) $('meta').append(' · ', el('b', '', clip.gold.status === 'unusable' ? 'Marked unusable' : 'Reviewed'));
+  const count = clip.groups.reduce((sum, g) => sum + g.sources.length, 0);
+  $('comparehead').textContent = !count ? 'No transcripts yet' : clip.groups.length > 1
+    ? `${count} transcripts, ${clip.groups.length} versions` : count > 1 ? `All ${count} transcripts agree` : 'One transcript';
+  drawCompare();
+  const list = $('groups').lastElementChild;
+  list.replaceChildren(...clip.groups.map((group, g) => {
+    const item = el('li'), button = el('button', 'group');
+    button.append(el('span', 'num', number(g)), el('span', 'src', group.sources.join(', ')));
+    // The first group shows its words at every difference, the others only where they leave the first.
+    const words = el('span', 'words');
+    for (const {variants} of state.view.slots) {
+      const own = variants.find(v => v.groups.includes(g));
+      if (!own || (g > 0 && own.groups.includes(0))) continue;
+      words.append(words.firstChild ? ' · ' : '', own.text.replace(ENDING, '') || '–');
+    }
+    if (state.view.columns.some(c => c.skipped.has(g))) words.append(words.firstChild ? ' · ' : '', 'leaves words out');
+    if (state.view.empty.includes(g)) words.textContent = 'heard nothing';
+    if (state.view.apart.includes(g)) words.textContent = 'differs throughout';
+    if (words.firstChild) button.append(words);
+    button.onclick = () => pick(g);
+    item.append(button);
+    return item;
+  }));
+  $('groups').hidden = !clip.groups.length;
+}
+
+const number = g => String(g + 1);
+const numbers = list => list.map(number).join(' ');
+
+function drawCompare() {
+  const {view} = state, out = [];
+  for (const sentence of view.sentences) {
+    const line = el('div', 'sentence');
+    let tagged = '';
+    for (const part of sentence) {
+      const skipped = part.skipped.join(), others = view.members.filter(g => !part.skipped.includes(g));
+      if (skipped && skipped !== tagged)
+        line.append(el('span', 'tag', others.length < part.skipped.length ? 'only in ' + numbers(others) : 'not in ' + numbers(part.skipped)));
+      tagged = skipped;
+      if (!part.variants) {
+        line.append(el('span', skipped ? 'partial' : '', part.text), ' ');
+        continue;
+      }
+      const box = el('span', 'slot');
+      if (part.variants.some(v => v.text.length > 34)) box.classList.add('long');
+      for (const variant of part.variants) {
+        const button = el('button', 'variant');
+        const varied = variant.words.some(word => !word.shared);
+        if (variant.norm) variant.words.forEach((word, i) =>
+          button.append(i ? ' ' : '', el('span', varied && word.shared ? 'shared' : '', word.text)));
+        else { button.append(el('span', 'blank')); button.setAttribute('aria-label', 'Leave it out, ' + numbers(variant.groups)); }
+        button.append(el('span', 'who', numbers(variant.groups)));
+        button.onclick = () => swap(part, variant);
+        variant.button = button;
+        box.append(button);
+      }
+      line.append(box, ' ');
+    }
+    out.push(line);
+  }
+  for (const g of view.apart) {
+    const block = el('div', 'apart');
+    block.append(el('span', 'tag', number(g) + ' differs throughout'), state.clip.groups[g].text);
+    out.push(block);
+  }
+  for (const g of view.empty) {
+    const block = el('div', 'apart empty');
+    block.append(el('span', 'who', number(g)), ' heard nothing');
+    out.push(block);
+  }
+  $('compare').replaceChildren(...out);
+}
+
+function setText(text, byHand) {
+  editor.value = text;
+  if (!byHand) state.loaded = text;
+  edited();
+}
+
+function edited() {
+  editor.style.height = 'auto';
+  editor.style.height = editor.scrollHeight + 2 + 'px';
+  const text = editor.value;
+  if (!state.languageChosen) state.language = suggest(text);
+  for (const button of document.querySelectorAll('.langs button')) button.setAttribute('aria-pressed', button.dataset.lang === state.language);
+  editor.lang = state.language === 'mixed' ? '' : state.language || '';
+  state.place = text.trim() ? locate(state.view, text) : [];
+  state.view.slots.forEach((slot, i) => {
+    for (const variant of slot.variants)
+      variant.button.setAttribute('aria-pressed', Boolean(state.place[i]) && state.place[i].norm === variant.norm);
+  });
+  document.querySelectorAll('.group').forEach((button, g) =>
+    button.setAttribute('aria-pressed', Boolean(text.trim()) && state.clip.groups[g].sources.includes(state.basis)));
+}
+
+// Keep unsaved text for this tab, so that a skip, an undo or a reload does not lose it.
+function keepDraft() {
+  if (!state.clip) return;
+  const {id, gold} = state.clip, text = editor.value;
+  const same = gold ? text === gold.text && state.language === gold.language : !text.trim();
+  session('draft:' + id, same ? null : {text, basis: state.basis, language: state.language, languageChosen: state.languageChosen});
+}
+
+function pick(g) {
+  const group = state.clip && state.clip.groups[g];
+  if (!group) return;
+  const before = {text: editor.value, basis: state.basis};
+  state.basis = group.basis;
+  const typed = before.text.trim() && before.text !== state.loaded;
+  setText(group.text, false);
+  keepDraft();
+  if (typed) toast('Replaced your edits.', 'Put them back', () => {
+    state.basis = before.basis;
+    setText(before.text, true);
+    keepDraft();
+  });
+}
+
+function swap(slot, variant) {
+  const at = state.view.slots.indexOf(slot);
+  if (!editor.value.trim()) {
+    const first = state.view.members[0];
+    pick(slot.skipped.includes(first) ? variant.groups[0] : first);
+    if (!state.place[at]) pick(variant.groups[0]);
+  }
+  if (!state.place[at]) return toast('The words around it are edited, so change it in the text.');
+  setText(swapped(state.view, slot, variant, editor.value, state.place[at]), true);
+  keepDraft();
+}
+
+function setLanguage(language) {
+  if (!state.clip) return;
+  state.language = language;
+  state.languageChosen = true;
+  edited();
+  keepDraft();
+}
+
+async function save(status) {
+  if (!state.clip || state.busy) return;
+  if (state.queue.readOnly) return toast('The server runs with --read-only, so nothing is saved.');
+  if (status === 'verified' && !editor.value.trim()) return toast('There is no text yet. Pick a version, type, or mark the clip unusable.');
+  const {id} = state.clip;
+  state.busy = true;
+  try {
+    const record = await api('/api/save', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(
+      {id, status, text: editor.value, language: state.language, basis: state.basis})});
+    const next = nextId();
+    state.epoch++;
+    for (const name of ['differ', 'agree', 'reviewed']) state.queue[name] = state.queue[name].filter(row => row[0] !== id);
+    state.queue.reviewed.unshift([id, state.clip.groups.length, state.clip.at, state.clip.seconds, record.text.slice(0, 90), status]);
+    session('draft:' + id, null);
+    state.clip = null;
+    drawProgress();
+    if (status === 'unusable') toast('Marked unusable.', 'Undo', undo); else $('toast').hidden = true;
+    await show(next);
+    refreshQueue().then(() => { if (state.clip) prepare(nextId()); }).catch(() => {});
+  } catch (error) {
+    toast(error.message, 'Try again', () => save(status));
+  } finally {
+    state.busy = false;
+  }
+}
+
+function undo() {
+  const list = ids('reviewed'), at = state.clip ? list.indexOf(state.clip.id) : -1;
+  if (list[at + 1]) show(list[at + 1]); else toast('There is nothing earlier to go back to.');
+}
+
+/* ---- Audio ------------------------------------------------------------ */
+
+const PLAY = 'M5 2.5v13l10.5-6.5z', PAUSE = 'M4 3h3.5v12H4zM10.5 3H14v12h-3.5z';
+function play() { audio.play().catch(() => {}); }
+function toggle() { if (audio.paused) play(); else audio.pause(); }
+function replay() { audio.currentTime = 0; play(); }
+function back() { audio.currentTime = Math.max(0, audio.currentTime - 2); play(); }
+function slower() {
+  state.speed = {1: 0.75, 0.75: 0.5, 0.5: 1}[state.speed];
+  audio.defaultPlaybackRate = audio.playbackRate = state.speed;
+  $('slow').firstElementChild.textContent = state.speed + '×';
+}
+function tick() {
+  const total = isFinite(audio.duration) ? audio.duration : (state.clip && state.clip.seconds) || 0;
+  $('seek').max = total || 1;
+  $('seek').value = audio.currentTime;
+  $('seek').style.setProperty('--played', (total ? 100 * audio.currentTime / total : 0) + '%');
+  $('time').textContent = length(audio.currentTime) + ' / ' + length(total);
+  $('play').setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
+  $('play').querySelector('path').setAttribute('d', audio.paused ? PLAY : PAUSE);
+}
+for (const name of ['timeupdate', 'play', 'pause', 'ended', 'loadedmetadata', 'emptied', 'seeked']) audio.addEventListener(name, tick);
+audio.addEventListener('error', () => { if (state.clip && audio.getAttribute('src')) toast('The audio of this clip does not load.'); });
+$('seek').addEventListener('input', () => { audio.currentTime = Number($('seek').value); });
+
+/* ---- Clip list -------------------------------------------------------- */
+
+const LISTS = {differ: 'Differ', agree: 'All agree', reviewed: 'Reviewed'};
+function openSheet() {
+  if (sheet.open) return;
+  state.tab = state.clip && ids('reviewed').includes(state.clip.id) ? 'reviewed' : state.list;
+  $('find').value = '';
+  state.shown = 100;
+  sheet.showModal();
+  drawRows();
+  if (matchMedia('(hover: hover)').matches) $('find').focus();
+  refreshQueue().catch(error => toast(error.message));
+}
+function found() {
+  const query = $('find').value.trim().toLowerCase();
+  if (!query) return state.queue[state.tab];
+  return Object.keys(LISTS).flatMap(name => state.queue[name]).filter(row => (row[0] + ' ' + row[4]).toLowerCase().includes(query));
+}
+function drawRows() {
+  for (const button of document.querySelectorAll('.tabs button')) {
+    button.textContent = `${LISTS[button.dataset.tab]} ${state.queue[button.dataset.tab].length}`;
+    button.setAttribute('aria-pressed', !$('find').value.trim() && button.dataset.tab === state.tab);
+  }
+  const rows = found(), nodes = rows.slice(0, state.shown).map(row => {
+    const [id, versions, at, seconds, text, status] = row, button = el('button', 'row');
+    const facts = [when(at), typeof seconds === 'number' ? length(seconds) : '', id,
+      status === 'unusable' ? 'unusable' : status ? 'reviewed' : versions > 1 ? versions + ' versions' : ''];
+    button.append(el('span', 'top', facts.filter(Boolean).join(' · ')), el('span', 'text', text || 'No words'));
+    button.setAttribute('aria-current', Boolean(state.clip) && state.clip.id === id);
+    button.onclick = () => choose(id);
+    return button;
+  });
+  if (rows.length > state.shown) {
+    const more = el('button', 'plain', 'Show more');
+    more.onclick = () => { state.shown += 300; drawRows(); };
+    nodes.push(more);
+  }
+  if (!rows.length) nodes.push(el('p', 'empty', 'Nothing here.'));
+  $('rows').replaceChildren(...nodes);
+}
+function choose(id) { sheet.close(); show(id); }
+$('find').addEventListener('input', () => { state.shown = 100; drawRows(); });
+$('find').addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  const typed = $('find').value.trim(), rows = found();
+  if (rows.length) choose(rows[0][0]); else if (typed) choose(encodeURIComponent(typed));
+});
+for (const button of document.querySelectorAll('.tabs button'))
+  button.onclick = () => { state.tab = button.dataset.tab; $('find').value = ''; state.shown = 100; drawRows(); $('rows').scrollTop = 0; };
+
+/* ---- Keys and buttons ------------------------------------------------- */
+
+const LANGUAGES = ['sv', 'en', 'mixed'];
+const nextLanguage = () => setLanguage(LANGUAGES[(LANGUAGES.indexOf(state.language) + 1) % 3]);
+const saveNext = () => save('verified');
+const PLAIN = {
+  ' ': toggle, p: toggle, r: replay, b: back, s: slower, l: nextLanguage, u: undo, g: openSheet,
+  x: () => save('unusable'), n: () => show(nextId()), e: () => { editor.focus(); editor.setSelectionRange(editor.value.length, editor.value.length); },
+};
+const WITH_CTRL = {p: toggle, r: replay, b: back, s: slower, l: nextLanguage};   // These also work while typing.
+const HELP = [['1 to 9, 0', 'use that version'], ['E', 'edit the text'], ['Esc', 'leave the text'], ['⌘ Enter', 'save and next'],
+  ['X', 'mark unusable and next'], ['N', 'next without saving'], ['U', 'undo, back one clip'], ['G', 'list of clips'],
+  ['Space or P', 'play or pause'], ['R', 'replay'], ['B', 'back 2 seconds'], ['S', 'slower'], ['L', 'change language'],
+  ['Ctrl P R B S L', 'the same, while typing']];
+$('keys').append(...HELP.map(([key, text]) => { const p = el('p'); p.append(el('kbd', '', key), el('span', '', text)); return p; }));
+
+addEventListener('keydown', event => {
+  if (sheet.open || event.isComposing) return;
+  const key = event.key.toLowerCase();
+  const run = action => { event.preventDefault(); if (!event.repeat || action === back) action(); };
+  if (key === 'enter' && (event.metaKey || event.ctrlKey)) return run(saveNext);
+  if (event.metaKey || event.altKey) return;
+  const typing = event.target === editor;
+  if (event.ctrlKey) {
+    if (WITH_CTRL[key] && state.clip) run(WITH_CTRL[key]);
+    return;
+  }
+  if (typing) {
+    if (key === 'escape') run(() => editor.blur());
+    return;
+  }
+  if (event.target === $('seek') && /^(arrow|page|home|end)/.test(key)) return;
+  if (key === ' ' && event.target.closest('button')) return;
+  if (/^\d$/.test(key) && state.clip) return run(() => pick(key === '0' ? 9 : Number(key) - 1));
+  if (PLAIN[key] && (state.clip || key === 'u' || key === 'g')) run(PLAIN[key]);
+});
+// After a mouse click or a tap the button gives up focus, so that Space plays instead of pressing it again.
+addEventListener('click', event => { const button = event.target.closest('button'); if (button && event.detail) button.blur(); });
+
+editor.addEventListener('input', () => { if (state.clip) { edited(); keepDraft(); } });
+addEventListener('resize', () => { if (state.clip) edited(); });
+for (const button of document.querySelectorAll('.langs button')) button.onclick = () => setLanguage(button.dataset.lang);
+for (const button of document.querySelectorAll('.save')) { button.onclick = saveNext; button.title = '⌘ Enter or Ctrl Enter'; }
+for (const [id, action] of Object.entries({play: toggle, replay, back, slow: slower, undo, open: openSheet,
+  unusable: () => save('unusable'), close: () => sheet.close(),
+  spot: () => { state.list = state.queue.differ.length ? 'differ' : 'agree'; show(ids(state.list)[0]); },
+  dismiss: () => { $('rule').hidden = true; local('rule-dismissed', true); },
+  shownews: () => { $('news').hidden = true; state.clip = state.news; draw(); edited(); }})) $(id).onclick = action;
+
+// The phone keyboard covers the bottom of the page. Lift the controls above it.
+if (window.visualViewport) {
+  const lift = () => document.documentElement.style.setProperty('--keyboard',
+    Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop) + 'px');
+  visualViewport.addEventListener('resize', lift);
+  visualViewport.addEventListener('scroll', lift);
+}
+
+// New transcripts must not move the numbers under the owner's finger, so they wait behind a notice.
+async function look() {
+  if (document.hidden || state.busy) return;
+  const open = state.clip;
+  try {
+    if (!open) {
+      await refreshQueue();
+      if (!state.clip && !$('done').hidden) showDone();
+      return;
+    }
+    const clip = await api('/api/clip/' + open.id);
+    if (state.clip === open && JSON.stringify(clip.groups) !== JSON.stringify(open.groups)) {
+      state.news = {...clip, gold: open.gold};
+      $('news').hidden = false;
+    }
+  } catch { /* The next save reports a server that is gone. */ }
+}
+setInterval(look, 10000);
+addEventListener('visibilitychange', look);
+addEventListener('pagehide', keepDraft);
+addEventListener('hashchange', () => { if (location.hash.length > 1) show(location.hash.slice(1)); });
+
+(async () => {
+  $('rule').hidden = Boolean(local('rule-dismissed'));
+  try {
+    await refreshQueue();
+    await show(location.hash.slice(1) || ids('differ')[0]);
+    if (!state.clip) await show(ids('differ')[0]);
+  } catch (error) { toast(error.message); }
+})();
+</script>
+</body>
+</html>
