@@ -4,6 +4,7 @@ private let statsAccent = Color(red: 0.353, green: 0.784, blue: 0.980)
 
 struct StatsPanel: View, Animatable {
     let value: WordStats
+    var from: WordStats?
     var fraction: Double = 1
     var compact = false
 
@@ -12,8 +13,19 @@ struct StatsPanel: View, Animatable {
         set { fraction = newValue }
     }
 
-    private var amount: Int { Int((Double(value.total) * fraction).rounded()) }
-    private var speed: Int? { value.wpm.map { Int((Double($0) * fraction).rounded()) } }
+    private func tween(_ start: Double, _ end: Double) -> Double { start + (end - start) * fraction }
+    private func tween(_ start: Int?, _ end: Int) -> Int { Int(tween(Double(start ?? 0), Double(end)).rounded()) }
+
+    private var amount: Int { tween(from?.total, value.total) }
+    private var speed: Int? { value.wpm.map { tween(from?.wpm, $0) } }
+    // A new day starts today's count from zero rather than counting down from yesterday.
+    private var today: Int {
+        let start = from?.today ?? 0
+        return tween(start <= value.today ? start : 0, value.today)
+    }
+    private var progress: Double {
+        tween(from?.levelIndex == value.levelIndex ? from?.progress ?? 0 : 0, value.progress)
+    }
     private var showsToday: Bool { value.today < value.total }
     private var saved: (number: String, unit: String)? {
         guard let minutes = value.savedMinutes else { return nil }
@@ -62,7 +74,7 @@ struct StatsPanel: View, Animatable {
             // The speed bars wait for a minute of dictation to have a number.
             if speed != nil {
                 Divider()
-                StatsBars(wpm: speed, fraction: fraction, compact: compact)
+                StatsBars(wpm: speed, fraction: from?.wpm == nil ? fraction : 1, compact: compact)
                     .padding(.top, compact ? 8 : 12)
                     .padding(.bottom, compact ? 0 : 8)
             }
@@ -80,7 +92,7 @@ struct StatsPanel: View, Animatable {
         let symbols = ["doc.text", "doc.text", "doc.on.doc", "book.closed", "book", "book.closed.fill", "books.vertical", "books.vertical.fill"]
         return ZStack {
             Circle().stroke(Color(uiColor: .tertiarySystemFill), lineWidth: size * 5 / 72)
-            Circle().trim(from: 0, to: value.progress * fraction)
+            Circle().trim(from: 0, to: progress)
                 .stroke(statsAccent, style: StrokeStyle(lineWidth: size * 5 / 72, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             Image(systemName: symbols[min(max(value.levelIndex, 0), 7)])
@@ -112,7 +124,7 @@ struct StatsPanel: View, Animatable {
     private var footer: some View {
         HStack(alignment: .top, spacing: 0) {
             if let times = value.timesTyping {
-                figure(String(format: "%.1fx", times * fraction), unit: "", caption: "typing speed")
+                figure(String(format: "%.1fx", tween(from?.timesTyping ?? 0, times)), unit: "", caption: "typing speed")
                 if saved != nil || showsToday { Divider() }
             }
             if let saved {
@@ -121,8 +133,8 @@ struct StatsPanel: View, Animatable {
                 if showsToday { Divider() }
             }
             if showsToday {
-                figure(Int((Double(value.today) * fraction).rounded()).formatted(), unit: "today",
-                       caption: value.todayWpm.map { "at \(Int((Double($0) * fraction).rounded())) wpm" } ?? "")
+                figure(today.formatted(), unit: "today",
+                       caption: value.todayWpm.map { "at \(tween(from?.todayWpm, $0)) wpm" } ?? "")
                     .padding(.leading, value.timesTyping != nil || saved != nil ? 12 : 0)
             }
         }
