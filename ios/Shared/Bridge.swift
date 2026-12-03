@@ -510,9 +510,10 @@ enum Transcript {
 /// Darwin notifications carry no payload. The receiver reads `state.json`, or
 /// `words.json` for `words`.
 enum Signal: String {
-    /// `away`: the keyboard hid mid-take with the words still in the field.
+    /// `away`: the user went to another app mid-take.
+    /// `closed`: the keyboard closed mid-take, with the host still in front.
     /// `sent`: the field emptied with the words in it, so the user sent them.
-    case start, stop, cancel, ping, away, sent
+    case start, stop, cancel, ping, away, closed, sent
     case changed, pong, words, typingLanguagesChanged
 
     fileprivate var name: CFString { "computer.see.ios.\(rawValue)" as CFString }

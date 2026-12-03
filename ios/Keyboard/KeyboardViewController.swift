@@ -165,12 +165,15 @@ final class KeyboardViewController: UIInputViewController {
                 "phase": state.phase.rawValue, "has_text": textDocumentProxy.hasText,
                 "draft": Ledger.read()?.entries.contains { $0.draft != nil } == true,
             ])
-        // A take goes on while the user looks elsewhere. The Dynamic Island shows it
-        // and can finish it. Sending the words is the one way of leaving that ends it.
+        // A take goes on while the user is in another app. The Dynamic Island shows it
+        // and can finish it. Sending the words or closing the keyboard ends it.
         // A controller iOS has already replaced has no field left to speak for.
         if Self.shown === self, !endTakeIfFieldWasSent(leaving: true), state.phase == .recording, !takeWasSent {
-            Diagnostics.log("away_sent")
-            Signals.post(.away)
+            // A field keeps its identifier while the user is in another app and loses it
+            // when the host closes the keyboard, so nothing would show a message sent then.
+            let closed = SeeDocumentIdentifier(textDocumentProxy) == nil
+            Diagnostics.log(closed ? "closed_sent" : "away_sent")
+            Signals.post(closed ? .closed : .away)
         }
         markedDraft = nil
         settlePlacing()

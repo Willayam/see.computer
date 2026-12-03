@@ -56,7 +56,7 @@ final class Session: ObservableObject {
     private var takeTask = UIBackgroundTaskIdentifier.invalid
     private var lastPing = Date.distantPast
     private var keyboardWatch: Timer?
-    /// The keyboard hid mid-take on purpose, so its silence is not a crash.
+    /// The user is in another app, so the keyboard's silence does not end the take.
     private var keyboardAway = false
     private var stateNeedsWrite = false
     /// The user sent the live words, so the finished take must not be typed again.
@@ -116,7 +116,8 @@ final class Session: ObservableObject {
         }
         Signals.observe(.stop) { [weak self] in MainActor.assumeIsolated { self?.stopTake() } }
         Signals.observe(.cancel) { [weak self] in MainActor.assumeIsolated { self?.cancelTake() } }
-        Signals.observe(.away) { [weak self] in MainActor.assumeIsolated { self?.keyboardLeft() } }
+        Signals.observe(.away) { [weak self] in MainActor.assumeIsolated { self?.keyboardLeft(away: true) } }
+        Signals.observe(.closed) { [weak self] in MainActor.assumeIsolated { self?.keyboardLeft(away: false) } }
         Signals.observe(.sent) { [weak self] in MainActor.assumeIsolated { self?.fieldSent() } }
 
         let center = NotificationCenter.default
@@ -340,10 +341,11 @@ final class Session: ObservableObject {
         Signals.post(.words)
     }
 
-    private func keyboardLeft() {
+    /// A closed keyboard that is not back within `keyboardGoneAfter` ends the take.
+    private func keyboardLeft(away: Bool) {
         guard state.phase == .recording else { return }
-        Diagnostics.log("keyboard_away")
-        keyboardAway = true
+        Diagnostics.log(away ? "keyboard_away" : "keyboard_closed")
+        keyboardAway = away
     }
 
     private func fieldSent() {
