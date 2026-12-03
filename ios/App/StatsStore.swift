@@ -3,10 +3,18 @@ import WidgetKit
 
 @MainActor
 final class StatsStore: ObservableObject {
-    @Published private(set) var value = StatsSnapshot.read() ?? .empty
+    @Published private(set) var value: WordStats
+    // What the stats cell last counted up to, so a refresh or a new cell counts only the change.
+    var shown: WordStats
     // An iCloud read can wait, so timing writes need their own queue.
     nonisolated private static let speedQueue = DispatchQueue(label: "computer.see.speed", qos: .utility)
     nonisolated private static let queue = DispatchQueue(label: "computer.see.stats", qos: .utility)
+
+    init() {
+        let saved = StatsSnapshot.read() ?? .empty
+        value = saved
+        shown = saved
+    }
 
     func refresh() {
         Self.queue.async {
