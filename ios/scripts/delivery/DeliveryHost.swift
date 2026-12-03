@@ -94,6 +94,8 @@ final class Host: UIViewController, UITextViewDelegate {
     /// An ordinary single-line field, which uses whichever keyboard was used last.
     private let single = UITextField()
     private var applied: String?
+    /// Commits marked text when the user switches apps, as T3 Code does.
+    private var commitsOnLeaving = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -128,6 +130,12 @@ final class Host: UIViewController, UITextViewDelegate {
         single.font = .systemFont(ofSize: 14)
         single.placeholder = "single"
         stack.addArrangedSubview(single)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.commitsOnLeaving else { return }
+            self.fields.forEach { $0.view.unmarkText() }
+        }
         // A command left by an earlier launch was meant for that launch.
         applied = try? String(contentsOf: History.documents.appendingPathComponent("command.txt"), encoding: .utf8)
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.poll() }
@@ -163,6 +171,7 @@ final class Host: UIViewController, UITextViewDelegate {
             fields.forEach { $0.view.text = "" }
             single.text = ""
             field("plain")?.commitFirstCharacters = query["partial"].flatMap(Int.init)
+            commitsOnLeaving = query["commits"] != nil
         }
         if let name = query["set"], let text = query["text"] {
             if name == "single" { single.text = text }

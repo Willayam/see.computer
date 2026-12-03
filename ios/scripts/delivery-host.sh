@@ -110,7 +110,7 @@ finish() {
 }
 words() {
     tries=0
-    until [ "$(marked "$1")" -ge 30 ] 2> /dev/null; do
+    until [ "$(marked "$1")" -ge ${2:-30} ] 2> /dev/null; do
         sleep 0.3
         tries=$((tries + 1))
         [ $tries -lt 60 ] || { echo "   no live words in $1"; return 1; }
@@ -210,6 +210,33 @@ overlapped() {
     verdict overlapped_safari "$(page)" "$said"
     note; front $host; showing; sleep 4; events; verdict overlapped "$(text plain)" "Alpha\. $said"
 }
+# The host commits the live words as the user switches apps and reports only the last
+# sentence. The user talks on in the other app, and the whole take is in the field once.
+switched_commits() {
+    input_wav="$(xcrun simctl get_app_container "$udid" $app data)/Documents/test-input.wav"
+    say -v Samantha -o "$build/long.aiff" "I went to the store this morning. [[slnc 700]] The weather was very cold and it was raining. [[slnc 4000]] After that I walked home and made a cup of coffee."
+    afconvert -f WAVE -d LEI16@16000 -c 1 "$build/long.aiff" "$input_wav"
+    arm
+    status=0
+    switch_after_two_sentences || status=1
+    cp "$root/../fixtures/en.wav" "$input_wav"
+    arm
+    return $status
+}
+switch_after_two_sentences() {
+    focus plain "clear=1&commits=1&"; begin && words plain 70 && ad open com.apple.Preferences || return 1
+    sleep 8
+    if saw take_stopped; then echo "FAIL switched_commits: the take ended in the other app"; return 1; fi
+    front $host; showing; sleep 2; finish; events
+    newest_take | grep -q coffee || { echo "FAIL switched_commits: nothing was heard in the other app"; return 1; }
+    same switched_commits "$(text plain)" "$(newest_take)"
+}
+# The same for a field that holds no words when the user leaves.
+switched_empty() {
+    focus nomark "clear=1&"; begin && ad open com.apple.Preferences && sleep 6
+    if saw take_stopped || ! saw away_sent; then echo "FAIL switched_empty: the take ended in the other app"; return 1; fi
+    front $host; showing; finish && echo "PASS switched_empty"
+}
 # The user leaves mid-take for an app with no keyboard. The take ends while they are away,
 # by the Dynamic Island's Done or because iOS suspended the keyboard without telling it, and
 # the app then stops the take. Its text is in the field when they come back.
@@ -267,7 +294,7 @@ reopened() {
     note; shown=$(grep -c keyboard_shown "$log"); tell "clear=1&set=plain&text=$1&focus=plain" 0.5; showing; sleep 5; events
 }
 
-all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away restarted legacy unanswered"
+all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits switched_empty restarted legacy unanswered"
 case "${1:-}" in
     setup) udid="${2:?Pass the simulator UDID}"; setup ;;
     scenarios) echo "$all" | tr ' ' '\n' ;;

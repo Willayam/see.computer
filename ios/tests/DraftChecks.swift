@@ -239,6 +239,10 @@ enum DraftChecks {
         let words = "Alpha beta gamma. Delta epsilon zeta eta theta. Phi chi psi omega and the tail."
         let draft = Draft(start: tap(at: target("Existing")), before: "Existing", spacing: " ", words: words)
         precondition(placement(draft, "Phi chi psi omega and the tail.", ownsMark: false) == .uncertain)
+        precondition(placement(draft, "Phi chi psi omega and the tail.", ownsMark: true) == .committed,
+                     "A host that commits the mark as the user leaves has not been edited")
+        precondition(placement(draft, "Phi chi psi omega and the end.", ownsMark: true) == .uncertain)
+        precondition(placement(draft, "Phi chi psi omega and the tail.", after: "changed", ownsMark: true) == .uncertain)
         precondition(placement(draft, "Existing" + draft.text, ownsMark: false) == .committed)
         precondition(placement(draft, "Edited" + draft.text, ownsMark: false) == .uncertain)
         precondition(placement(draft, "tail.", ownsMark: false) == .uncertain)
