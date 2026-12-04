@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 import gzip
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -166,11 +167,12 @@ class Corpus:
                 if gold:
                     reviewed.append((gold["order"], row))
                 elif len(hashes) > 1:
-                    differ.append((len(hashes), clip["epoch"], clip_id, row))
+                    differ.append((hashlib.sha256(clip_id.encode()).digest(), row))
                 else:
                     agree.append((clip["epoch"], clip_id, row))
             return {"readOnly": self.read_only,
-                    "differ": [item[-1] for item in sorted(differ, key=lambda i: i[:-1], reverse=True)],
+                    # A fixed shuffle, so the clips reviewed first are a fair sample of all of them.
+                    "differ": [item[-1] for item in sorted(differ, key=lambda i: i[0])],
                     "agree": [item[-1] for item in sorted(agree, key=lambda i: i[:-1], reverse=True)],
                     "reviewed": [item[-1] for item in sorted(reviewed, key=lambda i: i[0], reverse=True)]}
 

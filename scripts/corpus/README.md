@@ -91,7 +91,7 @@ The other reference status is `unusable`. The language is `sv`, `en`, `mixed`, o
 python3 review.py
 ```
 
-The review tool opens at `http://127.0.0.1:8377`. It lists the clips where the candidates disagree, most disagreement first, and keeps the clips where all agree in a separate list for spot checks. For each clip it plays the audio and shows where the candidates differ. Pick a candidate, fix the words, and save. Each save appends one row to `gold.jsonl`. The reference is what you said, in the language you said it, spelled the way you want it written, without hesitation sounds.
+The review tool opens at `http://127.0.0.1:8377`. It lists the clips where the candidates disagree in a fixed shuffled order, so the clips reviewed first are a fair sample of all of them, and keeps the clips where all agree in a separate list for spot checks. For each clip it plays the audio and shows where the candidates differ. Pick a candidate, fix the words, and save. Each save appends one row to `gold.jsonl`. The reference is what you said, in the language you said it, spelled the way you want it written, without hesitation sounds.
 
 The server has no authentication. It binds to this machine by default. Pass `--host ADDRESS` to bind to a tailnet address and review from a phone, `--port N` for another port, and `--read-only` to refuse saves. Grouping uses the same normalization as the score.
 
