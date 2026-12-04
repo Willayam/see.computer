@@ -154,17 +154,23 @@ def metadata(root, ledger, ids):
     return dictated, landed, corrected
 
 
+@contextmanager
+def directory_lock(path):
+    directory = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(directory)
+
+
 def ingest(root, ledger):
     if not ledger.is_dir():
         raise ValueError(f"ledger directory is missing: {ledger}")
     root.mkdir(parents=True, exist_ok=True)
-    directory = os.open(root, os.O_RDONLY)
-    try:
-        # Keep manual runs and LaunchAgent runs from replacing each other's manifest.
-        fcntl.flock(directory, fcntl.LOCK_EX)
+    # Keep manual runs and LaunchAgent runs from replacing each other's manifest.
+    with directory_lock(root):
         return ingest_locked(root, ledger)
-    finally:
-        os.close(directory)
 
 
 def ingest_locked(root, ledger):
@@ -285,6 +291,16 @@ def main():
         options.add_argument("--label", default=DEFAULT_LABEL)
         if action == "install":
             options.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
+    run_parser = commands.add_parser("run", help="transcribe archived clips")
+    add_corpus_option(run_parser)
+    run_parser.add_argument("--models", help="comma-separated model keys")
+    run_parser.add_argument("--ids", nargs="+", help="clip IDs separated by spaces or commas")
+    run_parser.add_argument("--limit", type=int, help="maximum selected clips per model")
+    run_parser.add_argument("--retry-errors", action="store_true")
+    run_parser.add_argument("--env-file", type=Path)
+    models_parser = commands.add_parser("models", help="list model readiness")
+    add_corpus_option(models_parser)
+    models_parser.add_argument("--env-file", type=Path)
     args = parser.parse_args()
     try:
         root = corpus_path(args.corpus)
@@ -298,6 +314,16 @@ def main():
                 raise
         elif args.command == "schedule":
             schedule(args, root)
+        elif args.command in ("run", "models"):
+            from runner import list_models, load_keys, run
+
+            load_keys(root, args.env_file)
+            if args.command == "models":
+                list_models()
+            else:
+                run(args, root)
+    except KeyboardInterrupt:
+        parser.exit(130, "Interrupted. Completed hypotheses were saved.\n")
     except subprocess.CalledProcessError as error:
         parser.exit(1, f"launchctl: {error.stderr.strip()}\n")
     except (OSError, ValueError, wave.Error, EOFError) as error:
