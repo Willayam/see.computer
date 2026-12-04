@@ -35,6 +35,8 @@ final class KeyboardViewController: UIInputViewController {
     /// was already edited must never be overwritten by the final transcript.
     private var manualEdit: ManualEdit?
     private var markedDraft: Draft?
+    /// The draft whose mark the host committed by itself, and when.
+    private var hostCommit: (draft: Draft, since: Date)?
     /// The take whose words this controller first marked, and when. A host that shows no
     /// marked text sends the field back unchanged within moments of that.
     private var marking: (take: UUID, since: Date, field: UUID?)?
@@ -88,6 +90,9 @@ final class KeyboardViewController: UIInputViewController {
     private static let fieldSettles: TimeInterval = 0.6
     /// How long a host gets to refuse marked text. The hosts measured answered in 10 to 50 ms.
     private static let hostAnswers: TimeInterval = 1
+    /// How long after the host commits a mark by itself the words stay as they are. Some
+    /// hosts do it as the user leaves, up to a second before the keyboard hides.
+    private static let commitHolds: TimeInterval = 1.5
     /// How long a host gets to commit a mark before the keyboard edits the words in it.
     private static let commitTakes: TimeInterval = 0.5
     /// How long a field has to stay empty before the keyboard takes it for sent.
@@ -165,12 +170,15 @@ final class KeyboardViewController: UIInputViewController {
                 "phase": state.phase.rawValue, "has_text": textDocumentProxy.hasText,
                 "draft": Ledger.read()?.entries.contains { $0.draft != nil } == true,
             ])
-        // A take goes on while the user looks elsewhere. The Dynamic Island shows it
-        // and can finish it. Sending the words is the one way of leaving that ends it.
+        // A take goes on while the user is in another app. The Dynamic Island shows it
+        // and can finish it. Sending the words or closing the keyboard ends it.
         // A controller iOS has already replaced has no field left to speak for.
         if Self.shown === self, !endTakeIfFieldWasSent(leaving: true), state.phase == .recording, !takeWasSent {
-            Diagnostics.log("away_sent")
-            Signals.post(.away)
+            // A field keeps its identifier while the user is in another app and loses it
+            // when the host closes the keyboard, so nothing would show a message sent then.
+            let closed = SeeDocumentIdentifier(textDocumentProxy) == nil
+            Diagnostics.log(closed ? "closed_sent" : "away_sent")
+            Signals.post(closed ? .closed : .away)
         }
         markedDraft = nil
         settlePlacing()
@@ -309,6 +317,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         markedDraft = nil
+        if placement == .committed { hostCommit = (draft, Date()) }
         if placement != .committed, manualEdit == nil, !takeWasSent, let start { keepWordsInField(start) }
     }
 
@@ -515,11 +524,12 @@ final class KeyboardViewController: UIInputViewController {
         let anchor: DictationStart
         if let last = ledger[start.id]?.draft {
             let free = ledger.isFree(current.field, for: start.id)
-            guard let placement = last.placement(at: current, before: before, ownsMark: ownsMark(last), mayHaveMoved: free),
+            guard let placement = last.placement(at: current, before: before, ownsMark: ownsMark(last), sawCommit: sawCommit(last), mayHaveMoved: free),
                   placement != .uncertain
             else { return false }
             if last.words == words { return true }
             if placement == .committed {
+                if sawCommit(last), let since = hostCommit?.since, Date().timeIntervalSince(since) < Self.commitHolds { return true }
                 guard last.canErase(before: before) else { return false }
                 return erase(last, of: start, at: current, in: &ledger)
             }
@@ -587,7 +597,7 @@ final class KeyboardViewController: UIInputViewController {
     private func takeDraftBack(_ draft: Draft) -> Bool {
         let proxy = textDocumentProxy
         guard isActive,
-            let placement = draft.placement(at: currentTarget, before: proxy.documentContextBeforeInput, ownsMark: ownsMark(draft))
+            let placement = draft.placement(at: currentTarget, before: proxy.documentContextBeforeInput, ownsMark: ownsMark(draft), sawCommit: sawCommit(draft))
         else { return false }
         markedDraft = nil
         switch placement {
@@ -618,6 +628,8 @@ final class KeyboardViewController: UIInputViewController {
     private func ownsMark(_ draft: Draft) -> Bool {
         markedDraft?.start?.id == draft.start?.id && markedDraft?.text == draft.text
     }
+
+    private func sawCommit(_ draft: Draft) -> Bool { hostCommit?.draft == draft }
 
     private func markDraftDropped() {
         guard let start = state.start else { return }
@@ -766,7 +778,7 @@ final class KeyboardViewController: UIInputViewController {
         if let draft = entry?.draft {
             let free = ledger.isFree(current.field, for: start.id)
             guard entry?.edit == nil,
-                let placement = draft.placement(at: current, before: before, ownsMark: ownsMark(draft), mayHaveMoved: free)
+                let placement = draft.placement(at: current, before: before, ownsMark: ownsMark(draft), sawCommit: sawCommit(draft), mayHaveMoved: free)
             else { return settle(start.id, as: .unconfirmed, in: &ledger) }
             let text = draft.spacing + take.text
             markedDraft = nil

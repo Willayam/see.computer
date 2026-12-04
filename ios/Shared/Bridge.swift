@@ -214,9 +214,11 @@ struct Draft: Codable, Equatable {
     /// this keyboard set, and a field that now ends in the draft has committed it.
     ///
     /// iOS can give the field a new identifier on return. If the host only shows the
-    /// end of the draft, enough matching characters can identify the field.
+    /// end of the draft, enough matching characters can identify the field. They also
+    /// say that the host committed this keyboard's mark, as some do when the user leaves.
+    /// `sawCommit`: this keyboard was showing when that happened.
     func placement(
-        at current: DictationTarget?, before: String?, ownsMark: Bool, mayHaveMoved: Bool = false
+        at current: DictationTarget?, before: String?, ownsMark: Bool, sawCommit: Bool = false, mayHaveMoved: Bool = false
     ) -> Placement? {
         guard let current, let target = start?.target else { return nil }
         let known = home == current.field
@@ -228,7 +230,7 @@ struct Draft: Codable, Equatable {
         if complete, !text.isEmpty, before?.hasSuffix(text) == true, known || words.count >= Self.recognisable {
             return .committed
         }
-        if !known, let before, showsDraftTail(before) {
+        if !known || ownsMark || sawCommit, let before, showsDraftTail(before) {
             return .committed
         }
         if known, ownsMark, target.before == current.before { return .marked }
@@ -510,9 +512,10 @@ enum Transcript {
 /// Darwin notifications carry no payload. The receiver reads `state.json`, or
 /// `words.json` for `words`.
 enum Signal: String {
-    /// `away`: the keyboard hid mid-take with the words still in the field.
+    /// `away`: the user went to another app mid-take.
+    /// `closed`: the keyboard closed mid-take, with the host still in front.
     /// `sent`: the field emptied with the words in it, so the user sent them.
-    case start, stop, cancel, ping, away, sent
+    case start, stop, cancel, ping, away, closed, sent
     case changed, pong, words, typingLanguagesChanged
 
     fileprivate var name: CFString { "computer.see.ios.\(rawValue)" as CFString }

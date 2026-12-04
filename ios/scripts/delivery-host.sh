@@ -110,7 +110,7 @@ finish() {
 }
 words() {
     tries=0
-    until [ "$(marked "$1")" -ge 30 ] 2> /dev/null; do
+    until [ "$(marked "$1")" -ge ${2:-30} ] 2> /dev/null; do
         sleep 0.3
         tries=$((tries + 1))
         [ $tries -lt 60 ] || { echo "   no live words in $1"; return 1; }
@@ -172,6 +172,26 @@ sent_midtake() {
     focus plain "clear=1&"; begin && words plain && sleep 1.5 && tell "clear=1" 1 && await transcript_delivered 20 && sleep 2; events
     verdict sent_midtake "$(text plain)" "" sent_seen
 }
+# The user closes the keyboard mid-take and then sends the message, which the keyboard cannot see.
+# The take stays on offer, and later scenarios say the same words, so it is dropped after.
+closed_sent() {
+    focus plain "clear=1&"; begin && words plain && sleep 1.5 && tell "blur=1" 1 && tell "clear=1" 1 && await take_stopped 6 && await transcript_delivered 20 && sleep 2; events
+    verdict closed_sent "$(text plain)" "" take_stopped
+    forget; arm
+}
+# The keyboard closes and is back at once. The take goes on.
+closed_reopened() {
+    focus plain "clear=1&"; begin && words plain && tell "focus=plain" 5
+    if saw take_stopped; then echo "FAIL closed_reopened: the take ended"; return 1; fi
+    finish && echo "PASS closed_reopened"; forget; arm
+}
+# The user closes the keyboard after having been in another app during the same take.
+switched_closed() {
+    focus plain "clear=1&"; begin && words plain && ad open com.apple.Preferences && sleep 6
+    if saw take_stopped; then echo "FAIL switched_closed: the take ended in the other app"; return 1; fi
+    front $host; showing; tell "blur=1" 1; await take_stopped 6; events
+    if saw take_stopped; then echo "PASS switched_closed"; forget; arm; else echo "FAIL switched_closed: still recording"; return 1; fi
+}
 cancelled() { focus plain "clear=1&set=plain&text=Existing text.&"; begin && words plain && tap "$cancel" && await take_cancelled 10 && sleep 2.5; verdict cancelled "$(text plain)" "Existing text\."; }
 # The take began on a selection the user then dropped, so it cannot be placed and is offered.
 offer() { focus plain "clear=1&set=plain&text=Existing words here&"; tell "select=plain" 1; begin && sleep 3 && tell "caret=plain" 0.5 && sleep 3 && finish; events; }
@@ -191,6 +211,33 @@ overlapped() {
     focus plain "clear=1&set=plain&text=Alpha.&"; begin && words plain && safari && finish 2 && begin && sleep 6 && finish; events
     verdict overlapped_safari "$(page)" "$said"
     note; front $host; showing; sleep 4; events; verdict overlapped "$(text plain)" "Alpha\. $said"
+}
+# The host commits the live words as the user switches apps and reports only the last
+# sentence. The user talks on in the other app, and the whole take is in the field once.
+switched_commits() {
+    input_wav="$(xcrun simctl get_app_container "$udid" $app data)/Documents/test-input.wav"
+    say -v Samantha -o "$build/long.aiff" "I went to the store this morning. [[slnc 700]] The weather was very cold and it was raining. [[slnc 700]] After that I walked home and made a cup of coffee. [[slnc 6000]] Then my brother called about the train."
+    afconvert -f WAVE -d LEI16@16000 -c 1 "$build/long.aiff" "$input_wav"
+    arm
+    status=0
+    switch_after_three_sentences || status=1
+    cp "$root/../fixtures/en.wav" "$input_wav"
+    arm
+    return $status
+}
+switch_after_three_sentences() {
+    focus plain "clear=1&commits=1&"; begin && words plain 125 && ad open com.apple.Preferences || return 1
+    sleep 8
+    if saw take_stopped; then echo "FAIL switched_commits: the take ended in the other app"; return 1; fi
+    front $host; showing; sleep 2; finish; events
+    newest_take | grep -q train || { echo "FAIL switched_commits: nothing was heard in the other app"; return 1; }
+    same switched_commits "$(text plain)" "$(newest_take)"
+}
+# The same for a field that holds no words when the user leaves.
+switched_empty() {
+    focus nomark "clear=1&"; begin && ad open com.apple.Preferences && sleep 6
+    if saw take_stopped || ! saw away_sent; then echo "FAIL switched_empty: the take ended in the other app"; return 1; fi
+    front $host; showing; finish && echo "PASS switched_empty"; forget; arm
 }
 # The user leaves mid-take for an app with no keyboard. The take ends while they are away,
 # by the Dynamic Island's Done or because iOS suspended the keyboard without telling it, and
@@ -249,7 +296,7 @@ reopened() {
     note; shown=$(grep -c keyboard_shown "$log"); tell "clear=1&set=plain&text=$1&focus=plain" 0.5; showing; sleep 5; events
 }
 
-all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake cancelled offered dismissed reoffered returned overlapped away restarted legacy unanswered"
+all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits switched_empty restarted legacy unanswered"
 case "${1:-}" in
     setup) udid="${2:?Pass the simulator UDID}"; setup ;;
     scenarios) echo "$all" | tr ' ' '\n' ;;
