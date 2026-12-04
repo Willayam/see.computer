@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::session::Msg;
 
+use super::globe::{Shield, FN_KEY};
 use super::{Decoder, Gesture, Input, Trigger, ANY_OPTION, FN};
 
 /// The watcher runs on a detached thread for the life of the process.
@@ -50,23 +51,21 @@ fn run_tap(trigger: Arc<Mutex<Trigger>>, inbox: Sender<Msg>, gesture: Arc<Gestur
         kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopRunResult,
     };
     use core_graphics::event::{
-        CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
-        CallbackResult, EventField,
+        CGEvent, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+        CGEventTapProxy, CGEventType, CallbackResult, EventField,
     };
 
     let decoder = Arc::new(Mutex::new(Decoder::new(current_trigger(&trigger))));
+    let shield = Arc::new(Mutex::new(Shield::default()));
     let needs_reenable = Arc::new(AtomicBool::new(false));
     let callback_decoder = decoder.clone();
     let callback_trigger = trigger.clone();
     let callback_inbox = inbox.clone();
     let callback_gesture = gesture.clone();
     let callback_reenable = needs_reenable.clone();
-    let tap = match CGEventTap::new(
-        CGEventTapLocation::HID,
-        CGEventTapPlacement::HeadInsertEventTap,
-        CGEventTapOptions::ListenOnly,
-        vec![CGEventType::FlagsChanged, CGEventType::KeyDown],
-        move |_proxy, event_type, event| {
+    let callback_shield = shield.clone();
+    let callback = Arc::new(
+        move |_proxy: CGEventTapProxy, event_type: CGEventType, event: &CGEvent| {
             if callback_gesture.take_unlock() {
                 with_decoder(
                     &callback_decoder,
@@ -86,6 +85,10 @@ fn run_tap(trigger: Arc<Mutex<Trigger>>, inbox: Sender<Msg>, gesture: Arc<Gestur
                 CGEventType::FlagsChanged => {
                     let selected = current_trigger(&callback_trigger);
                     let flags = event.get_flags().bits();
+                    let pass = selected != Trigger::Fn
+                        || event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
+                            != FN_KEY
+                        || lock(&callback_shield).pass(flags & FN != 0, Instant::now());
                     if selected.held_in(flags) || callback_gesture.held() {
                         let _ = callback_inbox.send(Msg::TriggerEdge {
                             at: std::time::SystemTime::now(),
@@ -101,10 +104,14 @@ fn run_tap(trigger: Arc<Mutex<Trigger>>, inbox: Sender<Msg>, gesture: Arc<Gestur
                     });
                     publish_lock(&callback_decoder, &callback_gesture);
                     send_message(&callback_inbox, message);
+                    if !pass {
+                        return CallbackResult::Drop;
+                    }
                 }
                 CGEventType::KeyDown => {
                     let selected = current_trigger(&callback_trigger);
                     let key = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+                    lock(&callback_shield).key_down(key);
                     let message = with_decoder(&callback_decoder, selected, |decoder| {
                         decoder.step(Input::KeyDown(key), Instant::now())
                     });
@@ -115,9 +122,24 @@ fn run_tap(trigger: Arc<Mutex<Trigger>>, inbox: Sender<Msg>, gesture: Arc<Gestur
             }
             CallbackResult::Keep
         },
-    ) {
-        Ok(tap) => tap,
-        Err(()) => return TapExit::PermissionDenied,
+    );
+    // Hiding a Globe tap from macOS takes an active tap, and that takes
+    // Accessibility. Without it, hold-to-talk still works from a listening tap.
+    let Some(tap) = [CGEventTapOptions::Default, CGEventTapOptions::ListenOnly]
+        .into_iter()
+        .find_map(|options| {
+            let callback = callback.clone();
+            CGEventTap::new(
+                CGEventTapLocation::HID,
+                CGEventTapPlacement::HeadInsertEventTap,
+                options,
+                vec![CGEventType::FlagsChanged, CGEventType::KeyDown],
+                move |proxy, event_type, event| callback(proxy, event_type, event),
+            )
+            .ok()
+        })
+    else {
+        return TapExit::PermissionDenied;
     };
     let source = match tap.mach_port().create_runloop_source(0) {
         Ok(source) => source,
@@ -139,7 +161,10 @@ fn run_tap(trigger: Arc<Mutex<Trigger>>, inbox: Sender<Msg>, gesture: Arc<Gestur
         // dictation whose release edge the tap missed. Gating the threshold on
         // the poll instead would depend on cross-process HID state the poll
         // cannot always see.
-        gesture.set_held(physical_modifier_held(selected));
+        // macOS never saw a hidden Globe press, so it reports Globe up.
+        gesture.set_held(
+            physical_modifier_held(selected) || (selected == Trigger::Fn && lock(&shield).hiding()),
+        );
         if gesture.take_unlock() {
             with_decoder(&decoder, selected, |decoder| {
                 decoder.unlock();
@@ -192,6 +217,12 @@ fn with_decoder(
         decoder.set_trigger(trigger);
     }
     step(&mut decoder)
+}
+
+fn lock(shield: &Mutex<Shield>) -> std::sync::MutexGuard<'_, Shield> {
+    shield
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn current_trigger(trigger: &Mutex<Trigger>) -> Trigger {
