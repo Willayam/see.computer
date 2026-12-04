@@ -54,7 +54,7 @@ def write_if_changed(path, data):
         output.write(data)
 
 
-def read_jsonl(path, *, ledger=False):
+def read_jsonl(path, *, allow_partial_tail=False):
     with suppress(FileNotFoundError):
         with path.open("rb") as source:
             for number, line in enumerate(source, 1):
@@ -63,8 +63,8 @@ def read_jsonl(path, *, ledger=False):
                 try:
                     yield json.loads(line)
                 except (ValueError, UnicodeError):
-                    if ledger and not line.endswith(b"\n"):
-                        # The app can still be appending its last event.
+                    if allow_partial_tail and not line.endswith(b"\n"):
+                        # An append-only log can still be writing its last record.
                         return
                     raise ValueError(f"{path.name}, line {number}: invalid JSON") from None
 
@@ -132,7 +132,7 @@ def metadata(root, ledger, ids):
         ledger / "events.jsonl",
     ]
     for path in sources:
-        for event in read_jsonl(path, ledger=path != correction_file):
+        for event in read_jsonl(path, allow_partial_tail=path != correction_file):
             clip_id = event.get("id")
             if clip_id not in ids:
                 continue
@@ -301,6 +301,8 @@ def main():
     models_parser = commands.add_parser("models", help="list model readiness")
     add_corpus_option(models_parser)
     models_parser.add_argument("--env-file", type=Path)
+    score_parser = commands.add_parser("score", help="report model agreement and verified accuracy")
+    add_corpus_option(score_parser)
     args = parser.parse_args()
     try:
         root = corpus_path(args.corpus)
@@ -322,6 +324,10 @@ def main():
                 list_models()
             else:
                 run(args, root)
+        elif args.command == "score":
+            from score import score
+
+            score(root)
     except KeyboardInterrupt:
         parser.exit(130, "Interrupted. Completed hypotheses were saved.\n")
     except subprocess.CalledProcessError as error:
