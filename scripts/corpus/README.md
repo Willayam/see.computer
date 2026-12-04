@@ -85,6 +85,16 @@ Here is an invented reference row for a clip that switches languages.
 
 The other reference status is `unusable`. The language is `sv`, `en`, `mixed`, or null. The `basis` is a string or null. App corrections stay in the clip row. The review tool records references in `gold.jsonl`.
 
+## Review the transcripts
+
+```sh
+python3 review.py
+```
+
+The review tool opens at `http://127.0.0.1:8377`. It lists the clips where the candidates disagree, most disagreement first, and keeps the clips where all agree in a separate list for spot checks. For each clip it plays the audio and shows where the candidates differ. Pick a candidate, fix the words, and save. Each save appends one row to `gold.jsonl`. The reference is what you said, in the language you said it, spelled the way you want it written, without hesitation sounds.
+
+The server has no authentication. It binds to this machine by default. Pass `--host ADDRESS` to bind to a tailnet address and review from a phone, `--port N` for another port, and `--read-only` to refuse saves. Grouping uses the same normalization as the score.
+
 ## Read the reports
 
 ```sh
@@ -95,6 +105,6 @@ Score prints the report and saves the same text under `runs/`. The `app` row use
 
 Word error rate divides the total word edits by the total reference words. Character error rate uses character edits and counts characters without spaces. The normalization uses Unicode NFC and lowercase. It removes apostrophes, treats other punctuation as word boundaries, collapses whitespace, and drops `um`, `uh`, `eh`, `öh`, `hm`, and `mm`. The report breaks rates down by the review language label and shows 95% intervals from 2,000 clip resamples. Small groups give limited evidence about performance on other dictation.
 
-The second table excludes a clip when its reference or any successful hypothesis contains a digit or a recognized Swedish or English number word. This catches compounds such as `tjugofem` and also excludes ambiguous words such as `ett` used as an article. Failed and missing hypotheses have no accuracy score. Check the clip counts before comparing rates across models.
+Models write the same number as digits or as words, which counts as an error for one of them. The second table excludes a clip when its reference or any successful hypothesis contains a digit. Failed and missing hypotheses have no accuracy score. Check the clip counts before comparing rates across models.
 
 Call times include model loading, API polling, and network transfers where applicable. These differences prevent latency comparisons across runtimes and providers.

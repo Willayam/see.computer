@@ -6,11 +6,22 @@ import unicodedata
 HESITATIONS = {"um", "uh", "eh", "öh", "hm", "mm"}
 
 
+class Punctuation(dict):
+    """A str.translate table: apostrophes vanish, other punctuation splits words."""
+
+    def __missing__(self, code):
+        if chr(code) in "'’":
+            self[code] = None
+        elif unicodedata.category(chr(code)).startswith("P"):
+            self[code] = " "
+        else:
+            self[code] = code
+        return self[code]
+
+
+PUNCTUATION = Punctuation()
+
+
 def words(text: str) -> list[str]:
-    normalized = unicodedata.normalize("NFC", text.lower())
-    without_apostrophes = normalized.replace("'", "").replace("’", "")
-    tokens = "".join(
-        " " if unicodedata.category(char).startswith("P") else char
-        for char in without_apostrophes
-    )
-    return [word for word in tokens.split() if word not in HESITATIONS]
+    tokens = unicodedata.normalize("NFC", text.lower()).translate(PUNCTUATION).split()
+    return [word for word in tokens if word not in HESITATIONS]

@@ -15,6 +15,8 @@ import threading
 import unicodedata
 from urllib.parse import unquote, urlsplit
 
+from text import words
+
 PAGE = Path(__file__).resolve().with_name("review.html")
 CLIP_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 STATUSES = ("verified", "unusable")
@@ -24,19 +26,8 @@ CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline
        "media-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
-class Punctuation(dict):
-    """A str.translate table that deletes every Unicode P* character."""
-
-    def __missing__(self, code):
-        self[code] = None if unicodedata.category(chr(code)).startswith("P") else code
-        return self[code]
-
-
-PUNCTUATION = Punctuation()
-
-
 def normalize(text):
-    return " ".join(unicodedata.normalize("NFC", text).lower().translate(PUNCTUATION).split())
+    return " ".join(words(text))
 
 
 def epoch(text):
