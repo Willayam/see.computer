@@ -1,88 +1,96 @@
-//! What macOS has bound to a bare tap of the Globe (Fn) key. A double tap of
-//! the trigger locks a take, and on Globe that is two of the taps macOS may
-//! already answer, so the tray names the clash instead of letting both fire.
+//! The Globe (Fn) key is shared with macOS. A double tap of the trigger locks a
+//! take, and two Globe taps also start macOS Dictation when its shortcut is
+//! "Press 🌐 twice", the default. [`Shield`] hides the second tap from macOS so
+//! only see.computer answers it. A single tap can still run "Press 🌐 key to",
+//! which nothing can hide without breaking it, so the tray names that clash.
 
-use core_foundation::array::CFArray;
+use std::time::{Duration, Instant};
+
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
-use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 
-/// The Fn bit as `AppleSymbolicHotKeys` stores a "press this modifier twice"
-/// shortcut: the same `NX_SECONDARYFNMASK` the event tap sees.
-const FN_MODIFIER: i64 = 0x0080_0000;
-/// The symbolic hot key System Settings writes for Dictation's shortcut.
-const DICTATION_HOTKEY: &str = "164";
+use super::GLOBE_TAP_KEY;
+
+/// The virtual key code on the FlagsChanged events of Globe's own edges.
+pub const FN_KEY: i64 = 63;
+/// How long after a bare Globe press comes up the next press stays hidden.
+/// Longer than [`super::DOUBLE_TAP_WINDOW`], so a slow double tap that
+/// see.computer reads as two single taps still reaches macOS as one.
+const HIDE_WINDOW: Duration = Duration::from_millis(700);
 const KEYBOARD_PANE: &str = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Claim {
-    /// Dictation is on and its shortcut is "Press 🌐 twice".
-    Dictation,
-    /// "Press 🌐 key to" is set to something, so every bare Globe tap runs it.
-    Action,
+/// Which Globe presses macOS gets to see. Hiding a press hides both of its
+/// edges, so macOS never sees Globe stuck down.
+#[derive(Default)]
+pub struct Shield {
+    /// When the last press macOS saw came up, if no other key went with it.
+    tapped_at: Option<Instant>,
+    /// macOS saw the press now down, and no other key has gone down with it.
+    bare: bool,
+    /// The press now down is hidden, so its release is hidden too.
+    hiding: bool,
 }
+
+impl Shield {
+    /// Whether macOS gets this edge of the Globe key.
+    pub fn pass(&mut self, down: bool, now: Instant) -> bool {
+        if down {
+            self.hiding = self
+                .tapped_at
+                .take()
+                .is_some_and(|at| now.saturating_duration_since(at) < HIDE_WINDOW);
+            self.bare = !self.hiding;
+            return !self.hiding;
+        }
+        if std::mem::take(&mut self.hiding) {
+            return false;
+        }
+        if std::mem::take(&mut self.bare) {
+            self.tapped_at = Some(now);
+        }
+        true
+    }
+
+    /// A key went down, so a Globe press with it is a shortcut's modifier and
+    /// the next press is not the second half of a tap.
+    pub fn key_down(&mut self, key: i64) {
+        if key != GLOBE_TAP_KEY {
+            self.bare = false;
+            self.tapped_at = None;
+        }
+    }
+
+    /// A Globe press is down that macOS never saw, so its own key state says
+    /// Globe is up while it is not.
+    pub fn hiding(&self) -> bool {
+        self.hiding
+    }
+}
+
+/// "Press 🌐 key to" is set to something, so every bare Globe tap runs it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Claim;
 
 impl Claim {
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Dictation => "Double tap Globe also starts macOS Dictation",
-            Self::Action => "A Globe tap also runs a macOS shortcut",
-        }
+        "A Globe tap also runs a macOS shortcut"
     }
 
     pub fn hint(self) -> &'static str {
-        match self {
-            Self::Dictation => "Change its shortcut in Keyboard › Dictation",
-            Self::Action => "Set “Press 🌐 key to” to Do nothing in Keyboard",
-        }
+        "Set “Press 🌐 key to” to Do nothing in Keyboard"
     }
 
     pub fn settings_url(self) -> String {
-        match self {
-            Self::Dictation => format!("{KEYBOARD_PANE}?Dictation"),
-            Self::Action => KEYBOARD_PANE.to_owned(),
-        }
+        KEYBOARD_PANE.to_owned()
     }
 }
 
 /// Read live on every query, so fixing the setting clears the warning the next
 /// time the panel opens.
 pub fn claim() -> Option<Claim> {
-    let dictation_on = integer_pref("com.apple.HIToolbox", "AppleDictationAutoEnable") != 0;
-    let globe_twice = app_value("com.apple.symbolichotkeys", "AppleSymbolicHotKeys")
-        .and_then(|keys| keys.downcast::<CFDictionary>())
-        .is_none_or(|keys| dictation_uses_globe(entry(&keys, DICTATION_HOTKEY)));
-    let fn_usage = integer_pref("com.apple.HIToolbox", "AppleFnUsageType");
-    decide(dictation_on && globe_twice, fn_usage)
-}
-
-fn decide(dictation_on_globe: bool, fn_usage: i64) -> Option<Claim> {
-    if dictation_on_globe {
-        Some(Claim::Dictation)
-    } else if fn_usage != 0 {
-        Some(Claim::Action)
-    } else {
-        None
-    }
-}
-
-/// The Dictation hot key as System Settings stores it. Absent means the user
-/// never changed it, and on a keyboard with a Globe key the default is "Press
-/// 🌐 twice".
-fn dictation_uses_globe(hotkey: Option<CFType>) -> bool {
-    let Some(hotkey) = hotkey.and_then(|hotkey| hotkey.downcast::<CFDictionary>()) else {
-        return true;
-    };
-    let enabled = entry(&hotkey, "enabled").is_none_or(|enabled| integer(&enabled) != 0);
-    let modifier = entry(&hotkey, "value")
-        .and_then(|value| value.downcast::<CFDictionary>())
-        .and_then(|value| entry(&value, "parameters"))
-        .and_then(|parameters| parameters.downcast::<CFArray>())
-        .and_then(|parameters| parameters.get(0).map(|item| wrap(*item)))
-        .map(|modifier| integer(&modifier));
-    enabled && modifier == Some(FN_MODIFIER)
+    (integer_pref("com.apple.HIToolbox", "AppleFnUsageType") != 0).then_some(Claim)
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -90,29 +98,19 @@ extern "C" {
     fn CFPreferencesCopyAppValue(key: CFStringRef, application_id: CFStringRef) -> CFTypeRef;
 }
 
-fn app_value(domain: &str, key: &str) -> Option<CFType> {
+fn integer_pref(domain: &str, key: &str) -> i64 {
     let key = CFString::new(key);
     let domain = CFString::new(domain);
     let value = unsafe {
         CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), domain.as_concrete_TypeRef())
     };
-    (!value.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(value) })
+    if value.is_null() {
+        return 0;
+    }
+    integer(&unsafe { CFType::wrap_under_create_rule(value) })
 }
 
-fn integer_pref(domain: &str, key: &str) -> i64 {
-    app_value(domain, key).map_or(0, |value| integer(&value))
-}
-
-fn entry(dictionary: &CFDictionary, key: &str) -> Option<CFType> {
-    let key = CFString::new(key);
-    dictionary.find(key.as_CFTypeRef()).map(|item| wrap(*item))
-}
-
-fn wrap(item: *const std::ffi::c_void) -> CFType {
-    unsafe { CFType::wrap_under_get_rule(item as CFTypeRef) }
-}
-
-/// Numbers and booleans both count: `defaults` writes `enabled` as either.
+/// Numbers and booleans both count: `defaults` writes either.
 fn integer(value: &CFType) -> i64 {
     if let Some(number) = value.downcast::<CFNumber>() {
         return number.to_i64().unwrap_or(0);
@@ -126,38 +124,106 @@ fn integer(value: &CFType) -> i64 {
 mod tests {
     use super::*;
 
-    fn hotkey(enabled: bool, modifier: i64) -> CFType {
-        let parameters = CFArray::from_CFTypes(&[CFNumber::from(modifier).as_CFType()]);
-        let value = CFDictionary::from_CFType_pairs(&[(
-            CFString::new("parameters"),
-            parameters.as_CFType(),
-        )]);
-        CFDictionary::from_CFType_pairs(&[
-            (
-                CFString::new("enabled"),
-                CFBoolean::from(enabled).as_CFType(),
+    fn after(start: Instant, millis: u64) -> Instant {
+        start + Duration::from_millis(millis)
+    }
+
+    /// What macOS sees of a run of Globe edges, each `(millis, down)`.
+    fn seen(shield: &mut Shield, start: Instant, edges: &[(u64, bool)]) -> Vec<bool> {
+        edges
+            .iter()
+            .map(|&(millis, down)| shield.pass(down, after(start, millis)))
+            .collect()
+    }
+
+    #[test]
+    fn macos_sees_one_tap_of_a_double_tap() {
+        let start = Instant::now();
+        let mut shield = Shield::default();
+        assert_eq!(
+            seen(
+                &mut shield,
+                start,
+                &[(0, true), (80, false), (200, true), (280, false)]
             ),
-            (CFString::new("value"), value.as_CFType()),
-        ])
-        .as_CFType()
+            [true, true, false, false]
+        );
     }
 
     #[test]
-    fn dictation_defaults_to_globe_twice() {
-        assert!(dictation_uses_globe(None));
+    fn a_hidden_press_is_hidden_until_it_comes_up() {
+        let start = Instant::now();
+        let mut shield = Shield::default();
+        seen(&mut shield, start, &[(0, true), (80, false)]);
+        assert!(!shield.pass(true, after(start, 200)));
+        assert!(shield.hiding());
+        // A tap and then a hold: see.computer dictates while macOS sees Globe up.
+        assert!(!shield.pass(false, after(start, 4_000)));
+        assert!(!shield.hiding());
     }
 
     #[test]
-    fn dictation_on_globe_is_read_from_the_hot_key() {
-        assert!(dictation_uses_globe(Some(hotkey(true, FN_MODIFIER))));
-        assert!(!dictation_uses_globe(Some(hotkey(false, FN_MODIFIER))));
-        assert!(!dictation_uses_globe(Some(hotkey(true, 0x0004_0000))));
+    fn the_press_after_a_hidden_one_is_seen() {
+        let start = Instant::now();
+        let mut shield = Shield::default();
+        // A triple tap reaches macOS as two taps 400 ms apart, the first and third.
+        assert_eq!(
+            seen(
+                &mut shield,
+                start,
+                &[
+                    (0, true),
+                    (80, false),
+                    (200, true),
+                    (280, false),
+                    (400, true),
+                    (480, false)
+                ]
+            ),
+            [true, true, false, false, true, true]
+        );
     }
 
     #[test]
-    fn dictation_outranks_the_tap_action() {
-        assert_eq!(decide(true, 2), Some(Claim::Dictation));
-        assert_eq!(decide(false, 2), Some(Claim::Action));
-        assert_eq!(decide(false, 0), None);
+    fn slow_taps_are_all_seen() {
+        let start = Instant::now();
+        let mut shield = Shield::default();
+        assert_eq!(
+            seen(
+                &mut shield,
+                start,
+                &[(0, true), (80, false), (800, true), (880, false)]
+            ),
+            [true; 4]
+        );
+    }
+
+    #[test]
+    fn globe_as_a_shortcut_modifier_hides_nothing() {
+        let start = Instant::now();
+        let mut shield = Shield::default();
+        // Globe+Delete twice in a row, the way forward delete repeats.
+        shield.pass(true, start);
+        shield.key_down(51);
+        assert!(shield.pass(false, after(start, 100)));
+        assert!(shield.pass(true, after(start, 200)));
+    }
+
+    #[test]
+    fn the_echo_of_a_tap_keeps_the_pair() {
+        let start = Instant::now();
+        let mut shield = Shield::default();
+        seen(&mut shield, start, &[(0, true), (80, false)]);
+        shield.key_down(GLOBE_TAP_KEY);
+        assert!(!shield.pass(true, after(start, 200)));
+    }
+
+    #[test]
+    fn typing_between_taps_breaks_the_pair() {
+        let start = Instant::now();
+        let mut shield = Shield::default();
+        seen(&mut shield, start, &[(0, true), (80, false)]);
+        shield.key_down(0);
+        assert!(shield.pass(true, after(start, 200)));
     }
 }
