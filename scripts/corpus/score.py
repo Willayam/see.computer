@@ -15,28 +15,6 @@ from text import words
 BOOTSTRAP_SAMPLES = 2000
 LANGUAGE_LABELS = {"sv": "sv", "en": "en", "mixed": "mixed", None: "unlabeled"}
 MODEL_KEY = re.compile(r"[a-z0-9][a-z0-9.-]*")
-ENGLISH_NUMBERS = set("""
-zero one two three four five six seven eight nine ten eleven twelve thirteen
-fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty
-seventy eighty ninety hundred hundreds thousand thousands million millions billion
-billions trillion trillions first second third fourth fifth sixth seventh eighth ninth
-tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth
-nineteenth twentieth thirtieth fortieth fiftieth sixtieth seventieth eightieth ninetieth
-hundredth thousandth millionth billionth trillionth
-""".split())
-# Swedish joins number words in forms such as etthundratjugofem.
-SWEDISH_NUMBERS = re.compile(
-    r"(?:"
-    r"noll|en|ett|två|tre|fyra|fem|sex|sju|åtta|nio|tio|elva|tolv|tretton|"
-    r"fjorton|femton|sexton|sjutton|arton|aderton|nitton|tjugo|tjuge|trettio|fyrtio|"
-    r"femtio|sextio|sjuttio|åttio|nittio|hundra|tusen|"
-    r"miljon(?:er)?|miljard(?:er)?|biljon(?:er)?|"
-    r"först[ae]|andra|tredje|fjärde|femte|sjätte|sjunde|åttonde|nionde|tionde|"
-    r"elfte|tolfte|trettonde|fjortonde|femtonde|sextonde|sjuttonde|artonde|adertonde|"
-    r"nittonde|tjugonde|trettionde|fyrtionde|femtionde|sextionde|sjuttionde|"
-    r"åttionde|nittionde|hundrade|tusende|miljonte|miljardte|biljonte"
-    r"){1,16}"
-)
 
 
 class Counts(NamedTuple):
@@ -46,13 +24,8 @@ class Counts(NamedTuple):
     characters: int
 
 
-def has_number(tokens):
-    return any(
-        any(char.isdigit() for char in token)
-        or token in ENGLISH_NUMBERS
-        or SWEDISH_NUMBERS.fullmatch(token)
-        for token in tokens
-    )
+def has_digit(tokens):
+    return any(char.isdigit() for token in tokens for char in token)
 
 
 def edit_distance(expected, actual):
@@ -241,8 +214,8 @@ def report(root):
     }
     without_numbers = [
         clip_id for clip_id, reference in references.items()
-        if not has_number(reference)
-        and not any(has_number(predictions.get(clip_id, ())) for predictions in texts.values())
+        if not has_digit(reference)
+        and not any(has_digit(predictions.get(clip_id, ())) for predictions in texts.values())
     ]
     lines.extend([
         "Accuracy uses successful hypotheses and verified references. Rates pool errors across clips.",
@@ -250,9 +223,9 @@ def report(root):
         "",
         *accuracy_section("All verified clips", counts, gold, list(gold)),
         "",
-        "The subset below excludes a clip when its reference or any successful hypothesis contains a number.",
+        "The subset below excludes a clip when its reference or any successful hypothesis contains a digit.",
         "",
-        *accuracy_section("Verified clips without numbers", counts, gold, without_numbers),
+        *accuracy_section("Verified clips without digits", counts, gold, without_numbers),
     ])
     return "\n".join(lines) + "\n"
 
