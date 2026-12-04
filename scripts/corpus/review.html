@@ -36,9 +36,10 @@ kbd { font: inherit; font-size: 12px; color: var(--quiet); }
 h2 { margin: 0 0 8px; font-size: 13px; font-weight: 500; color: var(--quiet); }
 
 header { border-bottom: 1px solid var(--line); padding: max(8px, env(safe-area-inset-top)) calc(var(--gutter) - 10px) 8px; }
-header div { display: flex; align-items: center; gap: 4px; max-width: 1180px; margin: 0 auto; }
-#progress { flex: 1; min-width: 0; margin: 0; padding: 0 10px; font-size: 15px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+header > div { display: flex; align-items: center; gap: 4px; max-width: 1180px; margin: 0 auto; }
+#progress { min-width: 0; margin: 0; padding: 0 10px; font-size: 15px; color: var(--quiet); font-variant-numeric: tabular-nums; }
 #progress b { font-weight: 600; color: var(--ink); }
+#undo { margin-left: auto; }
 main { max-width: calc(1160px + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter) 40px; }
 .notice { display: flex; align-items: center; gap: 12px; margin: 16px 0 0; padding: 4px 4px 4px 14px;
   background: var(--raised); border-radius: 10px; font-size: 15px; }
@@ -105,6 +106,7 @@ main { max-width: calc(1160px + 2 * var(--gutter)); margin: 0 auto; padding: 0 v
 .langs button { padding: 0 12px; border-radius: 0; font-size: 15px; color: var(--quiet); }
 .langs button + button { border-left: 1px solid var(--line); }
 .langs button[aria-pressed=true] { background: var(--tint); color: var(--accent); font-weight: 600; }
+#filter button:focus-visible { outline-offset: -2px; }
 .actions .main { min-height: 44px; flex: 1; }
 .actions .box { min-height: 44px; }
 .break { flex-basis: 100%; }
@@ -142,6 +144,8 @@ dialog[open] { display: flex; flex-direction: column; }
 }
 @media (max-width: 899px) {
   body { padding-bottom: 150px; }
+  header > div { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+  #filter { grid-area: 2 / 1 / 3 / -1; justify-self: start; margin-left: 10px; }
   .dock { position: fixed; inset: auto 0 var(--keyboard, 0px) 0; padding: 4px 16px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
   .dock .player { flex-wrap: wrap; }
   .dock .scrub { order: -1; flex: 1 0 100%; }
@@ -167,6 +171,9 @@ dialog[open] { display: flex; flex-direction: column; }
 <header>
   <div>
     <p id="progress"></p>
+    <div class="langs" id="filter" role="group" aria-label="Filter clips by language">
+      <button data-filter="all">All</button><button data-filter="sv">Swedish</button><button data-filter="en">English</button>
+    </div>
     <button class="plain" id="undo">Undo <kbd>U</kbd></button>
     <button class="plain" id="open">Clips <kbd>G</kbd></button>
   </div>
@@ -453,12 +460,15 @@ function suggest(text) {
 
 /* ---- State ------------------------------------------------------------ */
 
+const FILTERS = ['all', 'sv', 'en'];
+const savedFilter = local('review-language-filter');
 const state = {
   queue: {differ: [], agree: [], reviewed: [], readOnly: false},
+  guesses: new Map(), filter: FILTERS.includes(savedFilter) ? savedFilter : 'all',
   list: 'differ',     // which list "next" walks
   resume: null,       // the unreviewed clip to come back to after an undo
   clip: null, view: null, basis: null, language: null, languageChosen: false, loaded: '',
-  place: [], busy: false, epoch: 0, opening: 0, ahead: null, tab: 'differ', shown: 100, speed: 1,
+  place: [], busy: false, epoch: 0, opening: null, ahead: null, tab: 'differ', shown: 100, speed: 1,
 };
 
 async function api(path, options) {
@@ -481,20 +491,45 @@ function toast(text, label, action) {
   toastTimer = setTimeout(() => { $('toast').hidden = true; }, label ? 8000 : 4000);
 }
 
-const ids = name => state.queue[name].map(row => row[0]);
+function matchesFilter(id) {
+  const guess = state.guesses.get(id);
+  return state.filter === 'all' || state.filter === guess || (state.filter === 'sv' && guess === 'mixed');
+}
+
+const rowsFor = name => name === 'reviewed' || state.filter === 'all' ? state.queue[name]
+  : state.queue[name].filter(([id]) => matchesFilter(id));
+const ids = name => rowsFor(name).map(row => row[0]);
+
+function setFilter(filter) {
+  if (state.filter === filter) return;
+  state.filter = filter;
+  local('review-language-filter', filter);
+  drawProgress();
+  if (sheet.open) drawRows();
+  if (state.busy || (state.clip && hasDraft())) return;
+  const id = state.opening?.id ?? state.clip?.id;
+  if (id && (matchesFilter(id) || ids('reviewed').includes(id))) return;
+  state.list = 'differ';
+  show(ids('differ')[0]);
+}
 
 async function refreshQueue() {
   const epoch = state.epoch;
   const queue = await api('/api/queue');
-  if (epoch === state.epoch) state.queue = queue;   // else a save happened meanwhile, so this answer is old
+  if (epoch === state.epoch) {   // else a save happened meanwhile, so this answer is old
+    state.queue = queue;
+    state.guesses = new Map([...queue.differ, ...queue.agree].map(row => [row[0], suggest(row[4])]));
+  }
   drawProgress();
   if (sheet.open) drawRows();
 }
 
 function drawProgress() {
-  const {differ, agree, reviewed, readOnly} = state.queue, node = $('progress');
+  const {reviewed, readOnly} = state.queue, node = $('progress');
+  const differ = rowsFor('differ'), agree = rowsFor('agree');
   node.replaceChildren(el('b', '', differ.length + ' left'),
     ` · ${reviewed.length} reviewed · ${agree.length} agree${readOnly ? ' · read only' : ''}`);
+  for (const button of $('filter').children) button.setAttribute('aria-pressed', button.dataset.filter === state.filter);
   for (const button of document.querySelectorAll('.save, #unusable')) button.disabled = readOnly;
   $('undo').disabled = !reviewed.length;
 }
@@ -524,18 +559,22 @@ let blobUrl = null;
 async function show(id) {
   keepDraft();
   if (!id) return showDone();
-  const turn = ++state.opening, ahead = state.ahead && state.ahead.id === id ? state.ahead : null;
+  const turn = state.opening = {id}, ahead = state.ahead && state.ahead.id === id ? state.ahead : null;
   let clip = ahead && ahead.clip;
   if (!clip) {
     audio.pause();
-    try { clip = await api('/api/clip/' + id); } catch (error) { return toast(error.message); }
+    try { clip = await api('/api/clip/' + id); } catch (error) {
+      if (turn === state.opening) { state.opening = null; toast(error.message); }
+      return;
+    }
     if (turn !== state.opening) return;
   }
+  state.opening = null;
   if (blobUrl) URL.revokeObjectURL(blobUrl);
   blobUrl = null;
   if (ahead) { blobUrl = ahead.url; state.ahead = null; }
   state.clip = clip;
-  for (const name of ['differ', 'agree']) if (ids(name).includes(id)) { state.list = name; state.resume = id; }
+  for (const name of ['differ', 'agree']) if (state.queue[name].some(row => row[0] === id)) { state.list = name; state.resume = id; }
   history.replaceState(null, '', '#' + id);
   const draft = session('draft:' + id), from = draft || clip.gold || {};
   state.basis = from.basis || null;
@@ -555,15 +594,18 @@ async function show(id) {
 }
 
 function showDone() {
-  state.opening++;
+  state.opening = null;
   state.clip = null;
   audio.pause();
   audio.removeAttribute('src');
   $('work').hidden = $('news').hidden = true;
   $('done').hidden = false;
-  const {differ, agree, reviewed} = state.queue;
-  const left = differ.length ? differ.length + ' clips still differ.' : 'Every clip where the models differ is reviewed.';
-  $('done').firstElementChild.textContent = differ.length || agree.length || reviewed.length ? left : 'The corpus has no clips yet.';
+  const differ = rowsFor('differ'), agree = rowsFor('agree');
+  const {queue, filter} = state;
+  const message = differ.length ? differ.length + ' clips still differ.' : filter !== 'all'
+    ? 'No clips left to review in this filter.' : 'Every clip where the models differ is reviewed.';
+  $('done').firstElementChild.textContent = queue.differ.length || queue.agree.length || queue.reviewed.length
+    ? message : 'The corpus has no clips yet.';
   $('spot').hidden = !differ.length && !agree.length;
   $('spot').textContent = differ.length ? 'Go to them' : `Spot check the ${agree.length} where all agree`;
   history.replaceState(null, '', location.pathname);
@@ -668,7 +710,7 @@ function edited() {
   editor.style.height = editor.scrollHeight + 2 + 'px';
   const text = editor.value;
   if (!state.languageChosen) state.language = suggest(text);
-  for (const button of document.querySelectorAll('.langs button')) button.setAttribute('aria-pressed', button.dataset.lang === state.language);
+  for (const button of document.querySelectorAll('[data-lang]')) button.setAttribute('aria-pressed', button.dataset.lang === state.language);
   editor.lang = state.language === 'mixed' ? '' : state.language || '';
   state.place = text.trim() ? locate(state.view, text) : [];
   state.view.slots.forEach((slot, i) => {
@@ -679,12 +721,16 @@ function edited() {
     button.setAttribute('aria-pressed', Boolean(text.trim()) && state.clip.groups[g].sources.includes(state.basis)));
 }
 
+function hasDraft() {
+  const {gold} = state.clip, text = editor.value;
+  return gold ? text !== gold.text || state.language !== gold.language : Boolean(text.trim());
+}
+
 // Keep unsaved text for this tab, so that a skip, an undo or a reload does not lose it.
 function keepDraft() {
   if (!state.clip) return;
-  const {id, gold} = state.clip, text = editor.value;
-  const same = gold ? text === gold.text && state.language === gold.language : !text.trim();
-  session('draft:' + id, same ? null : {text, basis: state.basis, language: state.language, languageChosen: state.languageChosen});
+  const {id} = state.clip, text = editor.value;
+  session('draft:' + id, hasDraft() ? {text, basis: state.basis, language: state.language, languageChosen: state.languageChosen} : null);
 }
 
 function pick(g) {
@@ -793,12 +839,12 @@ function openSheet() {
 }
 function found() {
   const query = $('find').value.trim().toLowerCase();
-  if (!query) return state.queue[state.tab];
+  if (!query) return rowsFor(state.tab);
   return Object.keys(LISTS).flatMap(name => state.queue[name]).filter(row => (row[0] + ' ' + row[4]).toLowerCase().includes(query));
 }
 function drawRows() {
   for (const button of document.querySelectorAll('.tabs button')) {
-    button.textContent = `${LISTS[button.dataset.tab]} ${state.queue[button.dataset.tab].length}`;
+    button.textContent = `${LISTS[button.dataset.tab]} ${rowsFor(button.dataset.tab).length}`;
     button.setAttribute('aria-pressed', !$('find').value.trim() && button.dataset.tab === state.tab);
   }
   const rows = found(), nodes = rows.slice(0, state.shown).map(row => {
@@ -833,16 +879,17 @@ for (const button of document.querySelectorAll('.tabs button'))
 
 const LANGUAGES = ['sv', 'en', 'mixed'];
 const nextLanguage = () => setLanguage(LANGUAGES[(LANGUAGES.indexOf(state.language) + 1) % 3]);
+const nextFilter = () => setFilter(FILTERS[(FILTERS.indexOf(state.filter) + 1) % FILTERS.length]);
 const saveNext = () => save('verified');
 const PLAIN = {
-  ' ': toggle, p: toggle, r: replay, b: back, s: slower, l: nextLanguage, u: undo, g: openSheet,
+  ' ': toggle, p: toggle, r: replay, b: back, s: slower, l: nextLanguage, u: undo, g: openSheet, f: nextFilter,
   x: () => save('unusable'), n: () => show(nextId()), e: () => { editor.focus(); editor.setSelectionRange(editor.value.length, editor.value.length); },
 };
 const WITH_CTRL = {p: toggle, r: replay, b: back, s: slower, l: nextLanguage};   // These also work while typing.
 const HELP = [['1 to 9, 0', 'use that version'], ['E', 'edit the text'], ['Esc', 'leave the text'], ['⌘ Enter', 'save and next'],
   ['X', 'mark unusable and next'], ['N', 'next without saving'], ['U', 'undo, back one clip'], ['G', 'list of clips'],
   ['Space or P', 'play or pause'], ['R', 'replay'], ['B', 'back 2 seconds'], ['S', 'slower'], ['L', 'change language'],
-  ['Ctrl P R B S L', 'the same, while typing']];
+  ['F', 'cycle the clip language filter'], ['Ctrl P R B S L', 'the same, while typing']];
 $('keys').append(...HELP.map(([key, text]) => { const p = el('p'); p.append(el('kbd', '', key), el('span', '', text)); return p; }));
 
 addEventListener('keydown', event => {
@@ -863,18 +910,19 @@ addEventListener('keydown', event => {
   if (event.target === $('seek') && /^(arrow|page|home|end)/.test(key)) return;
   if (key === ' ' && event.target.closest('button')) return;
   if (/^\d$/.test(key) && state.clip) return run(() => pick(key === '0' ? 9 : Number(key) - 1));
-  if (PLAIN[key] && (state.clip || key === 'u' || key === 'g')) run(PLAIN[key]);
+  if (PLAIN[key] && (state.clip || key === 'u' || key === 'g' || key === 'f')) run(PLAIN[key]);
 });
 // After a mouse click or a tap the button gives up focus, so that Space plays instead of pressing it again.
 addEventListener('click', event => { const button = event.target.closest('button'); if (button && event.detail) button.blur(); });
 
 editor.addEventListener('input', () => { if (state.clip) { edited(); keepDraft(); } });
 addEventListener('resize', () => { if (state.clip) edited(); });
-for (const button of document.querySelectorAll('.langs button')) button.onclick = () => setLanguage(button.dataset.lang);
+for (const button of document.querySelectorAll('[data-lang]')) button.onclick = () => setLanguage(button.dataset.lang);
+for (const button of $('filter').children) button.onclick = () => setFilter(button.dataset.filter);
 for (const button of document.querySelectorAll('.save')) { button.onclick = saveNext; button.title = '⌘ Enter or Ctrl Enter'; }
 for (const [id, action] of Object.entries({play: toggle, replay, back, slow: slower, undo, open: openSheet,
   unusable: () => save('unusable'), close: () => sheet.close(),
-  spot: () => { state.list = state.queue.differ.length ? 'differ' : 'agree'; show(ids(state.list)[0]); },
+  spot: () => { state.list = rowsFor('differ').length ? 'differ' : 'agree'; show(ids(state.list)[0]); },
   dismiss: () => { $('rule').hidden = true; local('rule-dismissed', true); },
   shownews: () => { $('news').hidden = true; state.clip = state.news; draw(); edited(); }})) $(id).onclick = action;
 
@@ -893,7 +941,7 @@ async function look() {
   try {
     if (!open) {
       await refreshQueue();
-      if (!state.clip && !$('done').hidden) showDone();
+      if (!state.clip && !state.opening && !$('done').hidden) showDone();
       return;
     }
     const clip = await api('/api/clip/' + open.id);
