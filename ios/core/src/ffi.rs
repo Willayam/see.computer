@@ -75,7 +75,7 @@ fn forward(sink: Sink, event: Event) {
         Event::Timing(..) => {}
         Event::Progress(progress) => {
             let kind = match progress.phase {
-                Phase::Downloading => PROGRESS_DOWNLOADING,
+                Phase::Downloading | Phase::Offline => PROGRESS_DOWNLOADING,
                 Phase::Loading => PROGRESS_LOADING,
                 Phase::Warming => PROGRESS_WARMING,
             };
