@@ -6,8 +6,9 @@ use std::sync::{
     mpsc::{self, Sender},
     Arc, Mutex, MutexGuard,
 };
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use tauri::Manager;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::pill::{Notice, PillEvent};
@@ -17,6 +18,8 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const INSTALL_PERMISSION_TIMEOUT: Duration = Duration::from_secs(2);
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const SCHEDULER_INTERVAL: Duration = Duration::from_secs(60);
+const AUTO_INSTALL_QUIET_PERIOD: Duration = Duration::from_secs(5 * 60);
 const MAX_ARTIFACT_BYTES: usize = 250 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -29,6 +32,7 @@ struct Inner {
     pill: Sender<PillEvent>,
     app: Mutex<Option<tauri::AppHandle>>,
     state: Mutex<State>,
+    last_check: Mutex<Option<SystemTime>>,
     attached: AtomicBool,
 }
 
@@ -60,6 +64,21 @@ enum CheckKind {
     Manual,
 }
 
+#[derive(Clone, Copy)]
+enum InstallKind {
+    Manual,
+    Automatic,
+}
+
+impl InstallKind {
+    fn quiet_period(self) -> Duration {
+        match self {
+            Self::Manual => Duration::ZERO,
+            Self::Automatic => AUTO_INSTALL_QUIET_PERIOD,
+        }
+    }
+}
+
 impl Updater {
     pub fn new(inbox: Sender<Msg>, pill: Sender<PillEvent>) -> Self {
         Self {
@@ -68,6 +87,7 @@ impl Updater {
                 pill,
                 app: Mutex::new(None),
                 state: Mutex::new(State::Idle),
+                last_check: Mutex::new(None),
                 attached: AtomicBool::new(false),
             }),
         }
@@ -82,9 +102,13 @@ impl Updater {
         self.start_check(CheckKind::Background);
 
         let updater = self.clone();
+        let app = app.clone();
         std::thread::spawn(move || loop {
-            std::thread::sleep(CHECK_INTERVAL);
+            std::thread::sleep(SCHEDULER_INTERVAL);
             updater.start_check(CheckKind::Background);
+            if updater.ready() && app_is_quiet(&app) {
+                updater.start_install(InstallKind::Automatic);
+            }
         });
     }
 
@@ -93,6 +117,10 @@ impl Updater {
     }
 
     pub fn install(&self) {
+        self.start_install(InstallKind::Manual);
+    }
+
+    fn start_install(&self, kind: InstallKind) {
         let cached = {
             let mut state = lock(&self.inner.state);
             let previous = std::mem::replace(&mut *state, State::Installing);
@@ -105,8 +133,13 @@ impl Updater {
             }
         };
 
-        let updater = self.clone();
-        std::thread::spawn(move || updater.install_cached(cached));
+        match kind {
+            InstallKind::Manual => {
+                let updater = self.clone();
+                std::thread::spawn(move || updater.install_cached(cached, kind));
+            }
+            InstallKind::Automatic => self.install_cached(cached, kind),
+        }
     }
 
     pub fn label(&self) -> String {
@@ -125,8 +158,18 @@ impl Updater {
             return;
         };
 
-        if !lock(&self.inner.state).begin_check() {
-            return;
+        {
+            let mut last_check = lock(&self.inner.last_check);
+            let now = SystemTime::now();
+            if matches!(kind, CheckKind::Background)
+                && last_check.is_some_and(|last| !check_due(last, now))
+            {
+                return;
+            }
+            if !lock(&self.inner.state).begin_check() {
+                return;
+            }
+            *last_check = Some(now);
         }
 
         let updater = self.clone();
@@ -208,25 +251,39 @@ impl Updater {
         }
     }
 
-    fn install_cached(&self, mut cached: CachedUpdate) {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        if self.inner.inbox.send(Msg::PrepareUpdate(reply_tx)).is_err() {
+    fn install_cached(&self, mut cached: CachedUpdate, kind: InstallKind) {
+        let Some(app) = lock(&self.inner.app).clone() else {
+            self.defer_install(cached, kind, "Could not restart after updating");
+            return;
+        };
+        if matches!(kind, InstallKind::Automatic) && !can_replace_bundle() {
             self.restore_ready(cached);
-            self.info("Could not prepare the update");
+            return;
+        }
+
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .inner
+            .inbox
+            .send(Msg::PrepareUpdate {
+                quiet_period: kind.quiet_period(),
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            self.defer_install(cached, kind, "Could not prepare the update");
             return;
         }
 
         match reply_rx.recv_timeout(INSTALL_PERMISSION_TIMEOUT) {
             Ok(true) => {}
             Ok(false) => {
-                self.restore_ready(cached);
-                self.info("Finish the recording before updating");
+                self.defer_install(cached, kind, "Finish the recording before updating");
                 return;
             }
             Err(_) => {
                 let _ = self.inner.inbox.send(Msg::UpdateAborted);
-                self.restore_ready(cached);
-                self.info("Could not prepare the update");
+                self.defer_install(cached, kind, "Could not prepare the update");
                 return;
             }
         }
@@ -239,24 +296,40 @@ impl Updater {
             .is_err()
         {
             let _ = self.inner.inbox.send(Msg::UpdateAborted);
-            self.restore_ready(cached);
-            self.info("Could not read the downloaded update");
+            self.defer_install(cached, kind, "Could not read the downloaded update");
             return;
         }
+        let meetings = app.try_state::<crate::meeting::controller::Meetings>();
+        let _meeting_reservation = match kind {
+            InstallKind::Manual => None,
+            InstallKind::Automatic => {
+                let reservation = meetings.as_ref().and_then(|m| m.reserve_for_update());
+                if reservation.is_none() || !app_is_quiet(&app) {
+                    let _ = self.inner.inbox.send(Msg::UpdateAborted);
+                    self.restore_ready(cached);
+                    return;
+                }
+                reservation
+            }
+        };
         if let Err(error) = cached.update.install(&bytes) {
             let _ = self.inner.inbox.send(Msg::UpdateAborted);
-            self.restore_ready(cached);
-            self.info(format!("Could not install update: {error}"));
+            self.defer_install(
+                cached,
+                kind,
+                format_args!("Could not install update: {error}"),
+            );
             return;
         }
 
-        let Some(app) = lock(&self.inner.app).clone() else {
-            let _ = self.inner.inbox.send(Msg::UpdateAborted);
-            self.restore_ready(cached);
-            self.info("Could not restart after updating");
-            return;
-        };
         app.restart();
+    }
+
+    fn defer_install(&self, cached: CachedUpdate, kind: InstallKind, message: impl ToString) {
+        self.restore_ready(cached);
+        if matches!(kind, InstallKind::Manual) {
+            self.info(message.to_string());
+        }
     }
 
     fn restore_ready(&self, cached: CachedUpdate) {
@@ -279,6 +352,53 @@ impl Updater {
             State::Installing => View::Installing,
         }
     }
+}
+
+fn check_due(last_check: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(last_check)
+        .is_ok_and(|elapsed| elapsed >= CHECK_INTERVAL)
+}
+
+fn can_replace_bundle() -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    use tauri_plugin_updater::extract_path_from_executable;
+
+    // Darwin's extended access flags check the rename permissions that would
+    // otherwise send Tauri through its administrator prompt.
+    const DELETE_OK: libc::c_int = 1 << 12;
+    const ADD_SUBDIRECTORY_OK: libc::c_int = 1 << 13;
+    let has_access = |path: &std::path::Path, flags| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), flags) == 0 })
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| extract_path_from_executable(&exe).ok())
+        .is_some_and(|bundle| {
+            bundle
+                .extension()
+                .is_some_and(|extension| extension == "app")
+                && has_access(&bundle, DELETE_OK)
+                && bundle
+                    .parent()
+                    .is_some_and(|parent| has_access(parent, ADD_SUBDIRECTORY_OK | libc::X_OK))
+        })
+}
+
+fn app_is_quiet(app: &tauri::AppHandle) -> bool {
+    let (tx, rx) = mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let quiet = !crate::menu::is_open()
+            && !crate::pill::has_uncopied_text(&handle)
+            && handle
+                .webview_windows()
+                .iter()
+                .all(|(label, window)| label == "pill" || matches!(window.is_visible(), Ok(false)));
+        let _ = tx.send(quiet);
+    })
+    .is_ok()
+        && rx.recv_timeout(INSTALL_PERMISSION_TIMEOUT) == Ok(true)
 }
 
 /// An unlinked private file releases download RAM and disappears on exit.
@@ -334,7 +454,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, View};
+    use super::{check_due, Duration, State, View, CHECK_INTERVAL};
+    use std::time::UNIX_EPOCH;
+
+    #[test]
+    fn background_check_is_due_after_one_wall_clock_day() {
+        let last = UNIX_EPOCH + CHECK_INTERVAL;
+        assert!(!check_due(last, UNIX_EPOCH));
+        assert!(!check_due(
+            last,
+            last + CHECK_INTERVAL - Duration::from_secs(1)
+        ));
+        assert!(check_due(last, last + CHECK_INTERVAL));
+        assert!(check_due(last, last + CHECK_INTERVAL * 2));
+    }
 
     #[test]
     fn only_idle_state_starts_a_check() {

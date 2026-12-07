@@ -5,7 +5,8 @@
 
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::ledger::{Id, Ledger, Source};
@@ -21,7 +22,18 @@ pub struct Watch {
 }
 
 #[derive(Clone)]
-pub struct Readback(Option<mpsc::Sender<Watch>>);
+pub struct Readback {
+    tx: Option<mpsc::Sender<PendingWatch>>,
+    pending: Arc<AtomicUsize>,
+}
+
+struct PendingWatch(Watch, Arc<AtomicUsize>);
+
+impl Drop for PendingWatch {
+    fn drop(&mut self) {
+        self.1.fetch_sub(1, Ordering::Release);
+    }
+}
 
 static OPENED: OnceLock<Mutex<HashSet<i32>>> = OnceLock::new();
 
@@ -67,7 +79,7 @@ impl Readback {
             return Self::off();
         }
         unsafe { see_watch_app_termination() };
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel::<PendingWatch>();
         crate::qos::spawn("see-readback", crate::qos::Class::Upkeep, move || {
             let mut next = None;
             loop {
@@ -78,20 +90,31 @@ impl Readback {
                         Err(_) => break,
                     },
                 };
-                next = run(watch, &ledger, &rx);
+                next = run(&watch.0, &ledger, &rx);
             }
         });
-        Readback(Some(tx))
+        Readback {
+            tx: Some(tx),
+            pending: Arc::default(),
+        }
     }
 
     pub fn off() -> Readback {
-        Readback(None)
+        Readback {
+            tx: None,
+            pending: Arc::default(),
+        }
     }
 
     pub fn watch(&self, watch: Watch) {
-        if let Some(tx) = &self.0 {
-            let _ = tx.send(watch);
+        if let Some(tx) = &self.tx {
+            self.pending.fetch_add(1, Ordering::Relaxed);
+            let _ = tx.send(PendingWatch(watch, self.pending.clone()));
         }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire) != 0
     }
 }
 
@@ -507,14 +530,14 @@ fn finish(watch: &Watch, ledger: &Ledger, opened: bool, outcome: &str, last: Opt
     }
     log(watch, opened, outcome);
 }
-fn run(watch: Watch, ledger: &Ledger, rx: &mpsc::Receiver<Watch>) -> Option<Watch> {
+fn run(watch: &Watch, ledger: &Ledger, rx: &mpsc::Receiver<PendingWatch>) -> Option<PendingWatch> {
     let deadline = Instant::now() + Duration::from_secs(90);
     if !ledger.enabled() {
         return None;
     }
     match rx.recv_timeout(Duration::from_millis(250)) {
         Ok(next) => {
-            log(&watch, false, "not-found");
+            log(watch, false, "not-found");
             return Some(next);
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => return None,
@@ -559,26 +582,26 @@ fn run(watch: Watch, ledger: &Ledger, rx: &mpsc::Receiver<Watch>) -> Option<Watc
         .map(crate::target::Element::as_ptr)
         .or_else(|| fallback.as_ref().map(|value| value.0));
     let Some(element) = element else {
-        log(&watch, opened, "no-element");
+        log(watch, opened, "no-element");
         return None;
     };
     unsafe { AXUIElementSetMessagingTimeout(element, 0.25) };
     let initial = match value(element) {
         Ok(Some(text)) => text,
         Ok(None) => {
-            log(&watch, opened, "too-long");
+            log(watch, opened, "too-long");
             return None;
         }
         Err(_) => {
-            log(&watch, opened, "no-text");
+            log(watch, opened, "no-text");
             return None;
         }
     };
     let Some(anchor) = anchor(&initial, &watch.pasted, caret(element)) else {
-        log(&watch, opened, "not-found");
+        log(watch, opened, "not-found");
         return None;
     };
-    log(&watch, opened, "observed");
+    log(watch, opened, "observed");
     let mut last = Some(watch.pasted.clone());
     let mut misses = 0;
     let mut outcome = "unchanged".to_owned();
@@ -588,7 +611,7 @@ fn run(watch: Watch, ledger: &Ledger, rx: &mpsc::Receiver<Watch>) -> Option<Watc
         }
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(next) => {
-                finish(&watch, ledger, opened, "unchanged", last);
+                finish(watch, ledger, opened, "unchanged", last);
                 return Some(next);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -624,7 +647,7 @@ fn run(watch: Watch, ledger: &Ledger, rx: &mpsc::Receiver<Watch>) -> Option<Watc
             break;
         }
     }
-    finish(&watch, ledger, opened, &outcome, last);
+    finish(watch, ledger, opened, &outcome, last);
     None
 }
 

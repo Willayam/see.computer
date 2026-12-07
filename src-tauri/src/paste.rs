@@ -34,6 +34,7 @@ impl Drop for Retained {
 
 pub struct Paste {
     mode: Mode,
+    readback: crate::readback::Readback,
 }
 
 enum Mode {
@@ -60,11 +61,13 @@ struct Job {
 impl Paste {
     pub fn system(ledger: crate::ledger::Ledger, readback: crate::readback::Readback) -> Paste {
         let (tx, rx) = std::sync::mpsc::channel();
+        let worker_readback = readback.clone();
         crate::qos::spawn("see-paste", crate::qos::Class::Keystroke, move || {
-            paste_loop(rx, ledger, readback)
+            paste_loop(rx, ledger, worker_readback)
         });
         Paste {
             mode: Mode::System(tx),
+            readback,
         }
     }
 
@@ -72,7 +75,12 @@ impl Paste {
     pub fn dry() -> Paste {
         Paste {
             mode: Mode::Dry(std::sync::Arc::default()),
+            readback: crate::readback::Readback::off(),
         }
+    }
+
+    pub fn readback_pending(&self) -> bool {
+        self.readback.pending()
     }
 
     #[cfg(test)]

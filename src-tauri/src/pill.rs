@@ -247,6 +247,24 @@ impl Wire {
 /// that ends an activity is up for 1.6 s.
 const FIX_DELAY: std::time::Duration = std::time::Duration::from_millis(1_800);
 
+struct CopyCards {
+    visible: std::sync::Arc<std::sync::Mutex<Option<Card>>>,
+    queued: std::sync::atomic::AtomicBool,
+}
+
+fn awaits_copy(card: &Card) -> bool {
+    matches!(card, Card::Held(held) if held.recovery == Recovery::AwaitingCopy)
+}
+
+pub fn has_uncopied_text(app: &AppHandle) -> bool {
+    app.try_state::<std::sync::Arc<CopyCards>>()
+        .is_some_and(|cards| {
+            let visible = cards.visible.lock();
+            cards.queued.load(std::sync::atomic::Ordering::Relaxed)
+                || visible.map_or(true, |card| card.as_ref().is_some_and(awaits_copy))
+        })
+}
+
 pub fn attach(app: &AppHandle, rx: Receiver<PillEvent>, on_armed: impl Fn(bool) + Send + 'static) {
     let Some(window) = app.get_webview_window("pill") else {
         return;
@@ -255,6 +273,11 @@ pub fn attach(app: &AppHandle, rx: Receiver<PillEvent>, on_armed: impl Fn(bool) 
     let levels_on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     spawn_level_emitter(app.clone(), levels_on.clone());
     let card = std::sync::Arc::new(std::sync::Mutex::new(None::<Card>));
+    let copy_cards = std::sync::Arc::new(CopyCards {
+        visible: card.clone(),
+        queued: false.into(),
+    });
+    app.manage(copy_cards.clone());
     attach_card_listeners(app, window.clone(), card.clone());
     let app = app.clone();
     crate::qos::spawn("see-pill", crate::qos::Class::Upkeep, move || {
@@ -272,6 +295,10 @@ pub fn attach(app: &AppHandle, rx: Receiver<PillEvent>, on_armed: impl Fn(bool) 
                             if let Some(next) = pending.pop_front() {
                                 if let Ok(mut slot) = card.lock() {
                                     *slot = Some(next.clone());
+                                    copy_cards.queued.store(
+                                        pending.iter().any(awaits_copy),
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    );
                                 }
                                 let wire = match next {
                                     Card::Fixed(fix) => Wire::fixed(&fix),
@@ -310,7 +337,13 @@ pub fn attach(app: &AppHandle, rx: Receiver<PillEvent>, on_armed: impl Fn(bool) 
                         continue;
                     }
                 }
-                pending.push_back(Card::Held(held));
+                let next = Card::Held(held);
+                if awaits_copy(&next) {
+                    copy_cards
+                        .queued
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                pending.push_back(next);
                 continue;
             }
             if let PillEvent::Preview(text) = event {
@@ -350,6 +383,10 @@ pub fn attach(app: &AppHandle, rx: Receiver<PillEvent>, on_armed: impl Fn(bool) 
                     if let Ok(mut slot) = card.lock() {
                         if let Some(old) = slot.replace(Card::Held(held.clone())) {
                             keep_interrupted_card(&mut pending, old);
+                            copy_cards.queued.store(
+                                pending.iter().any(awaits_copy),
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
                         }
                     }
                     Wire::Held(held)
@@ -371,6 +408,10 @@ pub fn attach(app: &AppHandle, rx: Receiver<PillEvent>, on_armed: impl Fn(bool) 
                 if let Ok(mut slot) = card.lock() {
                     if let Some(old) = slot.take() {
                         keep_interrupted_card(&mut pending, old);
+                        copy_cards.queued.store(
+                            pending.iter().any(awaits_copy),
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
                         let dispatcher = app.clone();
                         let window = window.clone();
                         let _ = dispatcher.run_on_main_thread(move || {

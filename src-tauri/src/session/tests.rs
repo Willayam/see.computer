@@ -4,7 +4,10 @@
 fn update_install_reserves_idle_controller_and_abort_releases_it() {
     let (mut controller, _, dir) = test_controller();
     let (tx, rx) = std::sync::mpsc::channel();
-    controller.step(Msg::PrepareUpdate(tx));
+    controller.step(Msg::PrepareUpdate {
+        quiet_period: Duration::ZERO,
+        reply: tx,
+    });
     assert!(rx.recv().unwrap());
     controller.step(Msg::MainPressed);
     assert!(matches!(controller.session, Session::Idle));
@@ -12,9 +15,35 @@ fn update_install_reserves_idle_controller_and_abort_releases_it() {
     controller.step(Msg::MainPressed);
     assert!(matches!(controller.session, Session::Dictating { .. }));
     let (tx, rx) = std::sync::mpsc::channel();
-    controller.step(Msg::PrepareUpdate(tx));
+    controller.step(Msg::PrepareUpdate {
+        quiet_period: Duration::ZERO,
+        reply: tx,
+    });
     assert!(!rx.recv().unwrap());
     controller.step(Msg::Cancel);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn update_quiet_period_starts_when_the_session_returns_to_idle() {
+    let (mut controller, _, dir) = test_controller();
+    let prepare = |controller: &mut Controller, quiet_period| {
+        let (reply, result) = std::sync::mpsc::channel();
+        controller.step(Msg::PrepareUpdate {
+            quiet_period,
+            reply,
+        });
+        result.recv().unwrap()
+    };
+    let quiet_period = Duration::from_secs(5 * 60);
+    assert!(prepare(&mut controller, quiet_period));
+    controller.step(Msg::UpdateAborted);
+
+    controller.step(Msg::MainPressed);
+    controller.step(Msg::Cancel);
+    assert!(matches!(controller.session, Session::Idle));
+    assert!(!prepare(&mut controller, quiet_period));
+    assert!(prepare(&mut controller, Duration::ZERO));
     let _ = std::fs::remove_dir_all(dir);
 }
 

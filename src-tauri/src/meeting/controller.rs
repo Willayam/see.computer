@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -173,6 +173,7 @@ pub struct Meetings {
     tx: Sender<Input>,
     notes_tx: Sender<Job>,
     status: Arc<Mutex<Status>>,
+    start_gate: Arc<Mutex<()>>,
     watcher: Watcher,
 }
 
@@ -221,6 +222,11 @@ impl Meetings {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub fn reserve_for_update(&self) -> Option<MutexGuard<'_, ()>> {
+        let reservation = self.start_gate.try_lock().ok()?;
+        (!matches!(self.status(), Status::Recording { .. })).then_some(reservation)
     }
 }
 fn requeue(folder: &Path) -> Result<(), String> {
@@ -278,11 +284,13 @@ pub fn spawn(pill: Sender<PillEvent>, autostart: Arc<AtomicBool>) -> (Meetings, 
     let (tx, rx) = mpsc::channel();
     let (notes_tx, notes_rx) = mpsc::channel::<Job>();
     let status = Arc::new(Mutex::new(Status::Idle));
+    let start_gate = Arc::new(Mutex::new(()));
     let watcher: Watcher = Arc::new(Mutex::new(None));
     let handle = Meetings {
         tx,
         notes_tx: notes_tx.clone(),
         status: status.clone(),
+        start_gate: start_gate.clone(),
         watcher: watcher.clone(),
     };
     let thread = qos::spawn("see-meetings", Class::Upkeep, move || {
@@ -343,6 +351,22 @@ pub fn spawn(pill: Sender<PillEvent>, autostart: Arc<AtomicBool>) -> (Meetings, 
                 Err(mpsc::RecvTimeoutError::Disconnected) => Input::Quit,
             };
             let quit = input == Input::Quit;
+            // Hold through status publication so an update cannot slip into recorder startup.
+            let _starting = if !matches!(current, Status::Recording { .. })
+                && matches!(input, Input::Toggle | Input::Detected(Event::Started(_)))
+            {
+                match start_gate.try_lock() {
+                    Ok(guard) => Some(guard),
+                    Err(_) => {
+                        if matches!(input, Input::Detected(_)) {
+                            detector = Detector::default();
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let now = now_ms();
             // An effect reports how it went as the next input, so every
             // notice comes from what happened and not from what was asked.
