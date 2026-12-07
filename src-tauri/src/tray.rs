@@ -339,6 +339,9 @@ impl Panel {
                 (crate::engine::Phase::Downloading, Some(pct)) => {
                     format!("Downloading model · {pct}%")
                 }
+                (crate::engine::Phase::Offline, _) => {
+                    "Waiting for internet to download the model".to_owned()
+                }
                 _ => "Preparing model…".to_owned(),
             };
             return vec![item("", &label, false, Some("arrow.down.circle"))];

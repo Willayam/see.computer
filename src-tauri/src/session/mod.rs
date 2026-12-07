@@ -410,12 +410,11 @@ impl Controller {
                 }
             }
             Msg::Engine(engine::Event::Ready(Err(error))) => {
-                let text = error.to_string();
                 self.publish_status(EngineStatus::Broken);
-                self.readiness = Readiness::Broken(error);
                 if matches!(self.session, Session::Idle) {
-                    self.finish(Notice::Unavailable(text));
+                    self.finish(Notice::Unavailable(error.clone()));
                 }
+                self.readiness = Readiness::Broken(error);
             }
             Msg::RetryEngine => {
                 if matches!(self.readiness, Readiness::Broken(_)) {
@@ -458,11 +457,11 @@ impl Controller {
         self.session = match (current, msg) {
             (Session::Idle, Msg::MainPressed) => match &self.readiness {
                 Readiness::Loading(progress) => {
-                    self.finish(Notice::Loading(progress.percent()));
+                    self.finish(Notice::Loading(progress.phase, progress.percent()));
                     Session::Idle
                 }
                 Readiness::Broken(error) => {
-                    self.finish(Notice::Unavailable(error.to_string()));
+                    self.finish(Notice::Unavailable(error.clone()));
                     Session::Idle
                 }
                 Readiness::Ready => {
@@ -1197,11 +1196,11 @@ impl Controller {
         }
         match &self.readiness {
             Readiness::Loading(progress) => {
-                self.finish(Notice::Loading(progress.percent()));
+                self.finish(Notice::Loading(progress.phase, progress.percent()));
                 return;
             }
             Readiness::Broken(error) => {
-                self.finish(Notice::Unavailable(error.to_string()));
+                self.finish(Notice::Unavailable(error.clone()));
                 return;
             }
             Readiness::Ready => {}
