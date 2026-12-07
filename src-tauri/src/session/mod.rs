@@ -98,7 +98,7 @@ pub struct Take {
     captures: Vec<Capture>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 /// Minted per finalize or paste. A reply from an operation that timed out
 /// cannot be mistaken for the current one, the same way `JobId` guards
 /// transcription.
@@ -149,7 +149,10 @@ pub enum Msg {
     RetryEngine,
     /// Transcribe the dictations saved after a timeout again.
     RetrySaved,
-    PrepareUpdate(Sender<bool>),
+    PrepareUpdate {
+        quiet_period: Duration,
+        reply: Sender<bool>,
+    },
     UpdateAborted,
     Engine(engine::Event),
     Packaged(Turn, Result<Packaged, String>),
@@ -221,6 +224,8 @@ struct Controller {
     heard: Vec<f32>,
     sharing: crate::sharing::Sharing,
     updating: bool,
+    idle_since: Option<Instant>,
+    pending_output: std::collections::HashSet<Turn>,
     share_take: bool,
     status: std::sync::Arc<std::sync::Mutex<EngineStatus>>,
     gesture: std::sync::Arc<trigger::Gesture>,
@@ -271,6 +276,8 @@ impl Controller {
             heard: Vec::new(),
             sharing: wiring.sharing,
             updating: false,
+            idle_since: None,
+            pending_output: Default::default(),
             share_take: false,
             status: wiring.status,
             gesture: wiring.gesture,
@@ -348,7 +355,10 @@ impl Controller {
         if let Msg::Deadline(at) = msg {
             self.deadline_queued = false;
             if self.deadline() == Some(at) {
-                self.expire()
+                self.expire();
+                if matches!(self.session, Session::Idle) {
+                    self.idle_since = Some(Instant::now());
+                }
             }
             return;
         }
@@ -370,9 +380,23 @@ impl Controller {
             self.trail.record(from, message, "Idle");
             return;
         }
+        if let Msg::Packaged(turn, _) | Msg::Paste(turn, _) = &msg {
+            self.pending_output.remove(turn);
+        }
         match msg {
-            Msg::PrepareUpdate(reply) => {
-                let allowed = matches!(self.session, Session::Idle) && !self.updating;
+            Msg::PrepareUpdate {
+                quiet_period,
+                reply,
+            } => {
+                let allowed = matches!(self.session, Session::Idle)
+                    && !self.updating
+                    && (quiet_period.is_zero()
+                        || (self
+                            .idle_since
+                            .is_none_or(|since| since.elapsed() >= quiet_period)
+                            && self.pending_output.is_empty()
+                            && !self.paste.readback_pending()
+                            && self.late.iter().all(|job| job.path.is_some())));
                 // Reserve the idle controller before replying, so a hotkey cannot race installation.
                 if allowed {
                     self.updating = true;
@@ -449,7 +473,13 @@ impl Controller {
                     }
                 }
             }
-            other if !self.updating => self.step_session(other),
+            other if !self.updating => {
+                let was_idle = matches!(self.session, Session::Idle);
+                self.step_session(other);
+                if !was_idle && matches!(self.session, Session::Idle) {
+                    self.idle_since = Some(Instant::now());
+                }
+            }
             _ => {}
         }
         if message == "MainPressed" && !matches!(self.session, Session::Dictating { .. }) {
@@ -1279,6 +1309,7 @@ impl Controller {
         let turn = self.mint_turn();
         let tx = self.tx.clone();
         let sharing = self.sharing.clone();
+        self.pending_output.insert(turn);
         std::thread::spawn(move || {
             let mut captured = Vec::new();
             for capture in take.captures {
@@ -1347,6 +1378,7 @@ impl Controller {
         let turn = self.mint_turn();
         held.id = turn.0;
         let tx = self.tx.clone();
+        self.pending_output.insert(turn);
         self.paste
             .paste(text, clipboard, dictation, move |outcome| {
                 let _ = tx.send(Msg::Paste(turn, outcome));
@@ -1551,7 +1583,7 @@ pub fn msg_label(message: &Msg) -> &'static str {
         Msg::Quit => "Quit",
         Msg::RetryEngine => "RetryEngine",
         Msg::RetrySaved => "RetrySaved",
-        Msg::PrepareUpdate(_) => "PrepareUpdate",
+        Msg::PrepareUpdate { .. } => "PrepareUpdate",
         Msg::UpdateAborted => "UpdateAborted",
         Msg::Engine(engine::Event::Progress(_)) => "EngineProgress",
         Msg::Engine(engine::Event::Ready(_)) => "EngineReady",

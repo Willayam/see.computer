@@ -1,8 +1,12 @@
 # Signed app updates
 
-see.computer checks GitHub Releases for signed updates after launch and once each day. When it finds a newer version, it downloads the macOS updater archive in the background. Tauri verifies the archive signature before the app saves it to a private temporary file.
+see.computer checks GitHub Releases for signed updates after launch and again once 24 hours have passed since the last check started. Time the Mac spends asleep counts toward the 24 hours. When the app finds a newer version, it downloads the macOS updater archive in the background. Tauri verifies the archive signature before the app saves it to a private temporary file.
 
-The app does not install or restart during a background check. The tray action changes to `Restart to update <version>` after the download finishes. Installation starts only when the user chooses that action. The session controller permits it only while idle, then the app installs the cached archive and restarts.
+Once a minute after the download, the app checks whether it can install the update and restart. The session must have been idle for at least 5 minutes, or no session has run since launch. The tray menu must be closed. The Library, setup, and any other app windows must be hidden. The pill can stay visible. The app waits for meeting recording, clip packaging, paste and readback to finish, and for any dictation or copyable text that would be lost on restart. While any of these does not hold, it keeps the download and looks again a minute later.
+
+The app installs each version by itself at most once. It records the version in `auto-update-attempt` in its Application Support folder before it replaces the bundle. If the app that comes back is still the old one, or the install fails, that version waits on the tray action, which reports the error. This keeps a failed update from restarting the app in a loop.
+
+The tray action changes to `Restart to update <version>` after the download finishes. Choose it to install at once while the session is idle. Use this action if replacing the app requires administrator approval.
 
 The cache uses an unlinked file so a ready update does not occupy RAM while you dictate. It lasts for the current process. Quitting before installation discards the download.
 
