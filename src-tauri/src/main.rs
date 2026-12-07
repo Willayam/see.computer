@@ -172,20 +172,20 @@ fn main() {
             tray::install(
                 app.handle(),
                 tray::Wiring {
-                    inbox: setup_tx,
+                    inbox: setup_tx.clone(),
                     trigger: setup_trigger.clone(),
                     pill: tray_pill_tx,
                     history: setup_history,
                     ledger: setup_ledger,
                     saved,
-                    status: setup_status,
+                    status: setup_status.clone(),
                     sharing,
                     updater,
                     meetings: setup_meetings,
                     meeting_autostart,
                 },
             )?;
-            setup::install(app.handle(), setup_trigger.clone());
+            setup::install(app.handle(), setup_trigger.clone(), setup_status, setup_tx);
             if let Some(route) = std::env::var_os("SEE_COMPUTER_OPEN_LIBRARY") {
                 let route = route.to_string_lossy().into_owned();
                 library::show(app.handle(), (!route.is_empty()).then_some(route));
