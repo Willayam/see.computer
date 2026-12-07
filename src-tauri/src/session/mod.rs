@@ -231,6 +231,9 @@ struct Controller {
     deadline_queued: bool,
     /// The engine's number for the take now live, which its previews carry.
     utterance: u64,
+    /// The user sat through a download or pressed the key before the model
+    /// was up, so its arrival is news. An ordinary launch stays quiet.
+    announce_ready: bool,
 }
 
 impl Controller {
@@ -277,6 +280,7 @@ impl Controller {
             next_mic_poll: Instant::now() + RELEASE_POLL,
             deadline_queued: false,
             utterance: 0,
+            announce_ready: false,
         }
     }
 
@@ -397,6 +401,10 @@ impl Controller {
                     phase: progress.phase,
                     pct: progress.percent(),
                 });
+                self.announce_ready |= matches!(
+                    progress.phase,
+                    engine::Phase::Downloading | engine::Phase::Offline
+                );
                 self.readiness = Readiness::Loading(progress);
                 if matches!(self.session, Session::Idle) {
                     self.show(activity);
@@ -406,7 +414,11 @@ impl Controller {
                 self.publish_status(EngineStatus::Ready);
                 self.readiness = Readiness::Ready;
                 if matches!(self.session, Session::Idle) {
-                    let _ = self.pill.send(PillEvent::Hide);
+                    if std::mem::take(&mut self.announce_ready) {
+                        self.finish(Notice::Ready);
+                    } else {
+                        let _ = self.pill.send(PillEvent::Hide);
+                    }
                 }
             }
             Msg::Engine(engine::Event::Ready(Err(error))) => {
@@ -458,6 +470,7 @@ impl Controller {
             (Session::Idle, Msg::MainPressed) => match &self.readiness {
                 Readiness::Loading(progress) => {
                     self.finish(Notice::Loading(progress.phase, progress.percent()));
+                    self.announce_ready = true;
                     Session::Idle
                 }
                 Readiness::Broken(error) => {
@@ -1197,6 +1210,7 @@ impl Controller {
         match &self.readiness {
             Readiness::Loading(progress) => {
                 self.finish(Notice::Loading(progress.phase, progress.percent()));
+                self.announce_ready = true;
                 return;
             }
             Readiness::Broken(error) => {

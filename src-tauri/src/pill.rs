@@ -131,6 +131,8 @@ pub enum Notice {
     StillTranscribing,
     Cancelled,
     Loading(Phase, Option<u8>),
+    /// The model the user was waiting on is up.
+    Ready,
     TriggerChanged(String),
     Unavailable(EngineError),
     MicUnavailable(String),
@@ -161,6 +163,7 @@ impl Notice {
             | Notice::StillTranscribing
             | Notice::Cancelled
             | Notice::Loading(..)
+            | Notice::Ready
             | Notice::TriggerChanged(_)
             | Notice::Copied
             | Notice::CopiedNoPaste
@@ -186,6 +189,7 @@ impl Notice {
             Notice::Loading(Phase::Offline, _) => "Waiting for internet".to_owned(),
             Notice::Loading(_, Some(percent)) => format!("Model loading {percent}%"),
             Notice::Loading(_, None) => "Model loading".to_owned(),
+            Notice::Ready => "Ready to dictate".to_owned(),
             Notice::TriggerChanged(text) => text.clone(),
             Notice::Unavailable(error @ EngineError::Download(_)) => error.to_string(),
             Notice::Unavailable(error) => format!("Model unavailable: {error}"),
