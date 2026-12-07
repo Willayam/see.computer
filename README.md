@@ -8,9 +8,9 @@ The same dictation engine also runs as a keyboard on iPhone. See [ios/README.md]
 
 [Download the Mac installer](https://see.computer/download/mac), open the DMG, drag see.computer into Applications, and open it. It needs macOS 14 or later on Apple Silicon.
 
-The app lives in the menu bar. On first launch it downloads the 670 MB speech model, and the pill at the bottom of the screen shows the percentage. macOS then asks for permissions, each the first time the feature that needs it runs. Microphone and Input Monitoring make hold-to-talk work. Accessibility lets the app paste for you. Screen Recording is only asked for the first time you hold the trigger with Shift. The tray menu has a shortcut to each pane, and the [Permissions](#permissions) section below says what each one is for.
+The app lives in the menu bar. On first launch, setup asks for Microphone and Accessibility while the 670 MB speech model downloads. Setup and the pill at the bottom of the screen show the download progress. macOS asks for Screen Recording the first time you take a screenshot or clip.
 
-Then click into any text field, hold the Globe key, say something, and let go.
+When the speech model is ready, click into any text field, hold the Globe key, say something, and let go.
 
 If you would rather build it yourself, see [Build and run](#build-and-run).
 
@@ -106,14 +106,13 @@ Set `APPLE_SIGNING_IDENTITY` to a signing identity before building so macOS keep
 
 ## Permissions
 
-macOS asks for these the first time each feature runs. The tray menu has a shortcut to each pane under **System Settings > Privacy & Security**.
+Setup asks for Microphone and Accessibility. macOS asks for Screen Recording the first time you take a screenshot or clip. The tray menu has a shortcut to each pane under **System Settings > Privacy & Security**.
 
 Another dictation app listening on the same key doubles every input. Quit the other app or give it a different trigger.
 
-- **Accessibility**: needed to press Command+V in the app you are dictating into. Without it the text is still on your clipboard and the pill says so. After a paste it also reads that one text field for up to 90 seconds, to learn from words you fix there. In Electron apps this turns on the app's accessibility tree, as a screen reader would.
-- **Input Monitoring**: needed for bare-modifier hold-to-talk and modifier+Shift recording.
+- **Accessibility**: needed to detect the hold-to-talk key and press Command+V in the app you are dictating into. Without it the text is still on your clipboard and the pill says so. After a paste it also reads that one text field for up to 90 seconds, to learn from words you fix there. In Electron apps this turns on the app's accessibility tree, as a screen reader would.
 - **Microphone**: dictation, and the audio track of recordings.
-- **Screen Recording**: the video hotkey.
+- **Screen Recording**: screenshots and clips.
 
 ## Verify it without a microphone
 

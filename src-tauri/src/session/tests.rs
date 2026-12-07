@@ -883,3 +883,27 @@ fn a_dictation_that_comes_back_empty_keeps_its_audio() {
     assert!(mic::Audio16k::from_wav(&kept[0]).unwrap().seconds() > 0.5);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_model_arriving_is_announced_only_to_someone_who_waited_for_it() {
+    let loading = || {
+        Readiness::Loading(engine::Progress {
+            phase: engine::Phase::Warming,
+            done: 0,
+            total: Some(1),
+        })
+    };
+    let (mut controller, pill, _dir) = test_controller();
+
+    controller.readiness = loading();
+    controller.step(Msg::Engine(engine::Event::Ready(Ok(()))));
+    assert_eq!(pill.try_iter().last(), Some(PillEvent::Hide));
+
+    controller.readiness = loading();
+    controller.step(Msg::MainPressed);
+    controller.step(Msg::Engine(engine::Event::Ready(Ok(()))));
+    assert_eq!(
+        pill.try_iter().last(),
+        Some(PillEvent::Finish(Notice::Ready))
+    );
+}

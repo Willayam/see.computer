@@ -245,7 +245,7 @@ const ACT_MAP = { listening: 'listen', locked: 'lock', transcribing: 'transcribe
 /* A take is a take whether a finger is on the trigger or not: 'lock' sizes and
    draws like 'listen', and only the ring tells them apart. */
 const taking = s => s === 'listen' || s === 'record' || s === 'lock';
-const preparing = { downloading: 'Downloading model', loading: 'Loading model', warming: 'Warming up' };
+const preparing = { downloading: 'Downloading model', offline: 'Waiting for internet', loading: 'Loading model', warming: 'Warming up' };
 const pillEl = document.getElementById('pill'), textEl = document.getElementById('text');
 function showText(cls, msg) { pillEl.className = 'on ' + cls; textEl.textContent = msg; }
 function clearText() { pillEl.className = ''; notice = null; }

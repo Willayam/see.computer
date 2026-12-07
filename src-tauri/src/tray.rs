@@ -26,7 +26,7 @@ const TRIGGERS: [(&str, Trigger); 3] = [
     ("trigger-fn", Trigger::Fn),
 ];
 
-const PANES: [(&str, &str, &str); 4] = [
+const PANES: [(&str, &str, &str); 3] = [
     (
         "microphone",
         "Microphone",
@@ -41,11 +41,6 @@ const PANES: [(&str, &str, &str); 4] = [
         "accessibility",
         "Accessibility",
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-    ),
-    (
-        "input-monitoring",
-        "Input Monitoring",
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
     ),
 ];
 
@@ -338,6 +333,9 @@ impl Panel {
             let label = match (phase, pct) {
                 (crate::engine::Phase::Downloading, Some(pct)) => {
                     format!("Downloading model · {pct}%")
+                }
+                (crate::engine::Phase::Offline, _) => {
+                    "Waiting for internet to download the model".to_owned()
                 }
                 _ => "Preparing model…".to_owned(),
             };

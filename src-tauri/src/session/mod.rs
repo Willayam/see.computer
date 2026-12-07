@@ -231,6 +231,9 @@ struct Controller {
     deadline_queued: bool,
     /// The engine's number for the take now live, which its previews carry.
     utterance: u64,
+    /// The user sat through a download or pressed the key before the model
+    /// was up, so its arrival is news. An ordinary launch stays quiet.
+    announce_ready: bool,
 }
 
 impl Controller {
@@ -277,6 +280,7 @@ impl Controller {
             next_mic_poll: Instant::now() + RELEASE_POLL,
             deadline_queued: false,
             utterance: 0,
+            announce_ready: false,
         }
     }
 
@@ -397,6 +401,10 @@ impl Controller {
                     phase: progress.phase,
                     pct: progress.percent(),
                 });
+                self.announce_ready |= matches!(
+                    progress.phase,
+                    engine::Phase::Downloading | engine::Phase::Offline
+                );
                 self.readiness = Readiness::Loading(progress);
                 if matches!(self.session, Session::Idle) {
                     self.show(activity);
@@ -406,16 +414,19 @@ impl Controller {
                 self.publish_status(EngineStatus::Ready);
                 self.readiness = Readiness::Ready;
                 if matches!(self.session, Session::Idle) {
-                    let _ = self.pill.send(PillEvent::Hide);
+                    if std::mem::take(&mut self.announce_ready) {
+                        self.finish(Notice::Ready);
+                    } else {
+                        let _ = self.pill.send(PillEvent::Hide);
+                    }
                 }
             }
             Msg::Engine(engine::Event::Ready(Err(error))) => {
-                let text = error.to_string();
                 self.publish_status(EngineStatus::Broken);
-                self.readiness = Readiness::Broken(error);
                 if matches!(self.session, Session::Idle) {
-                    self.finish(Notice::Unavailable(text));
+                    self.finish(Notice::Unavailable(error.clone()));
                 }
+                self.readiness = Readiness::Broken(error);
             }
             Msg::RetryEngine => {
                 if matches!(self.readiness, Readiness::Broken(_)) {
@@ -458,11 +469,12 @@ impl Controller {
         self.session = match (current, msg) {
             (Session::Idle, Msg::MainPressed) => match &self.readiness {
                 Readiness::Loading(progress) => {
-                    self.finish(Notice::Loading(progress.percent()));
+                    self.finish(Notice::Loading(progress.phase, progress.percent()));
+                    self.announce_ready = true;
                     Session::Idle
                 }
                 Readiness::Broken(error) => {
-                    self.finish(Notice::Unavailable(error.to_string()));
+                    self.finish(Notice::Unavailable(error.clone()));
                     Session::Idle
                 }
                 Readiness::Ready => {
@@ -1197,11 +1209,12 @@ impl Controller {
         }
         match &self.readiness {
             Readiness::Loading(progress) => {
-                self.finish(Notice::Loading(progress.percent()));
+                self.finish(Notice::Loading(progress.phase, progress.percent()));
+                self.announce_ready = true;
                 return;
             }
             Readiness::Broken(error) => {
-                self.finish(Notice::Unavailable(error.to_string()));
+                self.finish(Notice::Unavailable(error.clone()));
                 return;
             }
             Readiness::Ready => {}

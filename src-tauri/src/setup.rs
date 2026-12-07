@@ -1,15 +1,17 @@
-//! The setup window: the four macOS permissions in order, then a test dictation.
+//! Setup for Microphone, Accessibility, and the speech model, with a test dictation.
 //!
-//! Nothing prompts at launch anymore. The window opens instead whenever a
-//! permission hold-to-talk needs is missing, and every system prompt comes
-//! from a button in it, so the user always knows what a dialog is for.
+//! The window opens at launch if either permission is missing. Its buttons
+//! request those permissions. Screen Recording is requested at first use.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Listener, Manager, WebviewUrl, WebviewWindowBuilder};
 
+use crate::engine::Phase;
+use crate::session::{EngineStatus, Msg};
 use crate::trigger::Trigger;
 
 const LABEL: &str = "setup";
@@ -22,34 +24,19 @@ static DICTATED: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Permission {
     Microphone,
-    InputMonitoring,
     Accessibility,
-    ScreenRecording,
 }
 
-const ORDER: [Permission; 4] = [
-    Permission::Microphone,
-    Permission::InputMonitoring,
-    Permission::Accessibility,
-    Permission::ScreenRecording,
-];
+const ORDER: [Permission; 2] = [Permission::Microphone, Permission::Accessibility];
 
-/// macOS shows each system prompt once per app. After that only the settings
-/// pane can grant it, so a second click on the same row opens the pane.
-static ASKED: [AtomicBool; 4] = [
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-];
+/// After the Accessibility prompt, the button opens the Settings pane.
+static ACCESSIBILITY_ASKED: AtomicBool = AtomicBool::new(false);
 
 impl Permission {
     fn id(self) -> &'static str {
         match self {
             Self::Microphone => "microphone",
-            Self::InputMonitoring => "input-monitoring",
             Self::Accessibility => "accessibility",
-            Self::ScreenRecording => "screen",
         }
     }
 
@@ -58,29 +45,16 @@ impl Permission {
             Self::Microphone => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
             }
-            Self::InputMonitoring => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-            }
             Self::Accessibility => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
             }
-            Self::ScreenRecording => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-            }
         }
-    }
-
-    /// Screenshots and clips need Screen Recording; dictation does not.
-    fn required(self) -> bool {
-        self != Self::ScreenRecording
     }
 
     fn granted(self) -> bool {
         match self {
             Self::Microphone => microphone_granted(),
-            Self::InputMonitoring => crate::trigger::listen_access_granted(),
             Self::Accessibility => crate::paste::accessibility_trusted(false),
-            Self::ScreenRecording => unsafe { CGPreflightScreenCaptureAccess() },
         }
     }
 
@@ -89,7 +63,7 @@ impl Permission {
             // The microphone reports a refusal, even one from an earlier launch.
             return unsafe { see_microphone_status() } != NOT_DETERMINED;
         }
-        ASKED[self as usize].load(Ordering::Relaxed)
+        ACCESSIBILITY_ASKED.load(Ordering::Relaxed)
     }
 
     fn request(self) {
@@ -97,16 +71,12 @@ impl Permission {
             let _ = std::process::Command::new("open").arg(self.pane()).spawn();
             return;
         }
-        ASKED[self as usize].store(true, Ordering::Relaxed);
         match self {
             Self::Microphone => unsafe { see_microphone_request() },
-            Self::InputMonitoring => crate::trigger::request_listen_access(),
             Self::Accessibility => {
+                ACCESSIBILITY_ASKED.store(true, Ordering::Relaxed);
                 crate::paste::accessibility_trusted(true);
             }
-            Self::ScreenRecording => unsafe {
-                CGRequestScreenCaptureAccess();
-            },
         }
     }
 }
@@ -118,12 +88,6 @@ extern "C" {
     fn see_microphone_status() -> i32;
     fn see_microphone_request();
     fn see_activate_app();
-}
-
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGPreflightScreenCaptureAccess() -> bool;
-    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 /// Opening the stream before consent would put the system prompt at launch,
@@ -141,7 +105,7 @@ pub fn note_dictation() {
 pub fn missing() -> usize {
     ORDER
         .iter()
-        .filter(|permission| permission.required() && !permission.granted())
+        .filter(|permission| !permission.granted())
         .count()
 }
 
@@ -150,7 +114,6 @@ struct Row {
     id: &'static str,
     granted: bool,
     asked: bool,
-    required: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -158,9 +121,33 @@ struct State {
     rows: Vec<Row>,
     trigger: &'static str,
     dictated: bool,
+    model: Model,
 }
 
-fn state(trigger: &Mutex<Trigger>) -> State {
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+enum Model {
+    Downloading { pct: Option<u8> },
+    Offline,
+    Preparing,
+    Ready,
+    Failed,
+}
+
+fn state(trigger: &Mutex<Trigger>, status: &Mutex<EngineStatus>) -> State {
+    let model = match *status.lock().unwrap_or_else(PoisonError::into_inner) {
+        EngineStatus::Loading {
+            phase: Phase::Downloading,
+            pct,
+        } => Model::Downloading { pct },
+        EngineStatus::Loading {
+            phase: Phase::Offline,
+            ..
+        } => Model::Offline,
+        EngineStatus::Loading { .. } => Model::Preparing,
+        EngineStatus::Ready => Model::Ready,
+        EngineStatus::Broken => Model::Failed,
+    };
     State {
         rows: ORDER
             .iter()
@@ -168,7 +155,6 @@ fn state(trigger: &Mutex<Trigger>) -> State {
                 id: permission.id(),
                 granted: permission.granted(),
                 asked: permission.asked(),
-                required: permission.required(),
             })
             .collect(),
         trigger: trigger
@@ -176,11 +162,17 @@ fn state(trigger: &Mutex<Trigger>) -> State {
             .unwrap_or_else(PoisonError::into_inner)
             .label(),
         dictated: DICTATED.load(Ordering::Relaxed),
+        model,
     }
 }
 
 /// Wires the window's buttons and opens it if hold-to-talk cannot work yet.
-pub fn install(app: &AppHandle, trigger: Arc<Mutex<Trigger>>) {
+pub fn install(
+    app: &AppHandle,
+    trigger: Arc<Mutex<Trigger>>,
+    status: Arc<Mutex<EngineStatus>>,
+    tx: Sender<Msg>,
+) {
     let acting = app.clone();
     app.listen_any("setup-action", move |event| {
         let id = event.payload().trim_matches('"');
@@ -188,6 +180,10 @@ pub fn install(app: &AppHandle, trigger: Arc<Mutex<Trigger>>) {
             if let Some(window) = acting.get_webview_window(LABEL) {
                 let _ = window.close();
             }
+            return;
+        }
+        if id == "retry-model" {
+            let _ = tx.send(Msg::RetryEngine);
             return;
         }
         if let Some(permission) = ORDER.iter().find(|permission| permission.id() == id) {
@@ -202,7 +198,7 @@ pub fn install(app: &AppHandle, trigger: Arc<Mutex<Trigger>>) {
         .name("see-setup-poll".to_owned())
         .spawn(move || loop {
             if polling.get_webview_window(LABEL).is_some() {
-                let _ = polling.emit_to(LABEL, "setup", state(&trigger));
+                let _ = polling.emit_to(LABEL, "setup", state(&trigger, &status));
             }
             std::thread::sleep(POLL);
         });
@@ -225,7 +221,7 @@ pub fn show(app: &AppHandle) {
     }
     let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("setup.html".into()))
         .title("Set up see.computer")
-        .inner_size(460.0, 600.0)
+        .inner_size(460.0, 520.0)
         .resizable(false)
         .minimizable(false)
         .maximizable(false)

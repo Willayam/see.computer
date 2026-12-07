@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+use crate::engine::{EngineError, Phase};
+
 #[link(name = "objc", kind = "dylib")]
 extern "C" {
     fn object_setClass(
@@ -116,7 +118,7 @@ pub enum Activity {
     RecordingLocked,
     Finalizing,
     Preparing {
-        phase: crate::engine::Phase,
+        phase: Phase,
         pct: Option<u8>,
     },
 }
@@ -128,9 +130,11 @@ pub enum Notice {
     MicSilent,
     StillTranscribing,
     Cancelled,
-    Loading(Option<u8>),
+    Loading(Phase, Option<u8>),
+    /// The model the user was waiting on is up.
+    Ready,
     TriggerChanged(String),
-    Unavailable(String),
+    Unavailable(EngineError),
     MicUnavailable(String),
     ScreenRecordingFailed(String),
     Copied,
@@ -158,7 +162,8 @@ impl Notice {
             Notice::NothingHeard
             | Notice::StillTranscribing
             | Notice::Cancelled
-            | Notice::Loading(_)
+            | Notice::Loading(..)
+            | Notice::Ready
             | Notice::TriggerChanged(_)
             | Notice::Copied
             | Notice::CopiedNoPaste
@@ -181,9 +186,12 @@ impl Notice {
             Notice::MicSilent => "No sound from the microphone, try again".to_owned(),
             Notice::StillTranscribing => "Still transcribing".to_owned(),
             Notice::Cancelled => "Cancelled".to_owned(),
-            Notice::Loading(Some(percent)) => format!("Model loading {percent}%"),
-            Notice::Loading(None) => "Model loading".to_owned(),
+            Notice::Loading(Phase::Offline, _) => "Waiting for internet".to_owned(),
+            Notice::Loading(_, Some(percent)) => format!("Model loading {percent}%"),
+            Notice::Loading(_, None) => "Model loading".to_owned(),
+            Notice::Ready => "Ready to dictate".to_owned(),
             Notice::TriggerChanged(text) => text.clone(),
+            Notice::Unavailable(error @ EngineError::Download(_)) => error.to_string(),
             Notice::Unavailable(error) => format!("Model unavailable: {error}"),
             Notice::MicUnavailable(error) => format!("Microphone unavailable: {error}"),
             Notice::ScreenRecordingFailed(error) => format!("Screen recording failed: {error}"),

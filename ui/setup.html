@@ -37,7 +37,6 @@
   li.done .mark svg { display: block; }
   .copy { flex: 1; min-width: 0; }
   .name { font-weight: 590; }
-  .name .optional { font-weight: 400; color: var(--muted); }
   .why { color: var(--muted); font-size: 12px; margin-top: 1px; }
   button {
     flex: 0 0 auto; height: 26px; padding: 0 12px; border: 0; border-radius: 7px; cursor: pointer;
@@ -48,15 +47,16 @@
   li.done button { display: none; }
   .state { flex: 0 0 auto; color: var(--ok); font-size: 12px; font-weight: 500; display: none; }
   li.done .state { display: block; }
-  #try.waiting .state { display: block; color: var(--muted); font-weight: 400; }
+  #model:not(.failed) .state, #try .state { display: block; }
+  li:not(.done) .state { color: var(--muted); font-weight: 400; }
+  #model:not(.failed) button { display: none; }
   footer { margin-top: auto; padding-top: 16px; display: flex; align-items: center; gap: 12px; }
   footer p { flex: 1; margin: 0; color: var(--muted); font-size: 11.5px; }
   footer button { height: 30px; padding: 0 18px; font-size: 13px; }
 </style>
 
 <h1>Set up see.computer</h1>
-<p class="lede">macOS asks for each of these separately. Click Allow, answer the dialog, and the row
-  ticks off by itself.</p>
+<p class="lede">Two permissions and one download. The model downloads while you click through the rest.</p>
 
 <ol>
   <li id="microphone">
@@ -66,34 +66,27 @@
       <div class="why">Hears you while you hold the key.</div></div>
     <button>Allow</button><span class="state">Allowed</span>
   </li>
-  <li id="input-monitoring">
+  <li id="accessibility">
     <div class="mark"><span>2</span><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"
       stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.2 2.2 4.8-5"/></svg></div>
-    <div class="copy"><div class="name">Input Monitoring</div>
-      <div class="why">Notices when you hold <span class="trigger">Fn (Globe)</span>. It reads no other keys.</div></div>
+    <div class="copy"><div class="name">Accessibility</div>
+      <div class="why">Notices when you hold <span class="trigger">Fn (Globe)</span> and types your words where the cursor is.</div></div>
     <button>Allow</button><span class="state">Allowed</span>
   </li>
-  <li id="accessibility">
+  <li id="model">
     <div class="mark"><span>3</span><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"
       stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.2 2.2 4.8-5"/></svg></div>
-    <div class="copy"><div class="name">Accessibility</div>
-      <div class="why">Types your words where the cursor is.</div></div>
-    <button>Allow</button><span class="state">Allowed</span>
+    <div class="copy"><div class="name">Speech model</div>
+      <div class="why">Runs on this Mac, so your voice stays here. 670 MB, downloaded once.</div></div>
+    <button id="retry-model">Retry</button><span class="state" id="model-state">Downloading</span>
   </li>
-  <li id="screen">
+  <li id="try">
     <div class="mark"><span>4</span><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"
-      stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.2 2.2 4.8-5"/></svg></div>
-    <div class="copy"><div class="name">Screen Recording <span class="optional">· optional</span></div>
-      <div class="why">Only for screenshots and clips. Dictation works without it.</div></div>
-    <button>Allow</button><span class="state">Allowed</span>
-  </li>
-  <li id="try" class="waiting">
-    <div class="mark"><span>5</span><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"
       stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.2 2.2 4.8-5"/></svg></div>
     <div class="copy"><div class="name">Try it</div>
       <div class="why">Click into any text field, hold <span class="trigger">Fn (Globe)</span>, say
         something, and let go.</div></div>
-    <span class="state" id="try-state">Waiting</span>
+    <span class="state" id="try-state">After steps 1 and 2</span>
   </li>
 </ol>
 
@@ -104,13 +97,21 @@
 </footer>
 
 <script>
-const PERMISSIONS = ['microphone', 'input-monitoring', 'accessibility', 'screen'];
+const PERMISSIONS = ['microphone', 'accessibility'];
+const MODEL_LABELS = {
+  downloading: 'Downloading',
+  offline: 'Waiting for internet',
+  preparing: 'Preparing',
+  ready: 'Ready',
+  failed: '',
+};
 const emit = (id) => window.__TAURI__.event.emit('setup-action', id);
 
 for (const id of PERMISSIONS) {
   document.querySelector(`#${id} button`).addEventListener('click', () => emit(id));
 }
 document.getElementById('done').addEventListener('click', () => emit('done'));
+document.getElementById('retry-model').addEventListener('click', () => emit('retry-model'));
 
 window.__TAURI__.event.listen('setup', ({ payload: p }) => {
   // The first unfinished row carries the blue button, so there is always one
@@ -127,15 +128,21 @@ window.__TAURI__.event.listen('setup', ({ payload: p }) => {
   }
   for (const el of document.querySelectorAll('.trigger')) el.textContent = p.trigger;
 
-  const ready = p.rows.every((row) => row.granted || !row.required);
-  const tried = document.getElementById('try');
-  tried.classList.toggle('done', p.dictated);
-  tried.classList.toggle('waiting', !p.dictated);
+  const model = document.getElementById('model');
+  const modelReady = p.model.state === 'ready';
+  model.classList.toggle('done', modelReady);
+  model.classList.toggle('failed', p.model.state === 'failed');
+  document.getElementById('model-state').textContent =
+    MODEL_LABELS[p.model.state] + (p.model.pct == null ? '' : ' ' + p.model.pct + '%');
+
+  const permissionsGranted = next === null;
+  document.getElementById('try').classList.toggle('done', p.dictated);
   document.getElementById('try-state').textContent =
-    p.dictated ? 'It worked' : ready ? 'Waiting' : 'After steps 1 to 3';
+    p.dictated ? 'It worked' : !permissionsGranted ? 'After steps 1 and 2' :
+      !modelReady ? 'When the model is ready' : 'Waiting';
 
   const done = document.getElementById('done');
-  done.textContent = ready ? 'Done' : 'Finish later';
-  done.classList.toggle('primary', ready && !next);
+  done.textContent = permissionsGranted ? 'Done' : 'Finish later';
+  done.classList.toggle('primary', permissionsGranted);
 });
 </script>

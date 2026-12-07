@@ -235,6 +235,7 @@ pub struct Progress {
 #[serde(rename_all = "kebab-case")]
 pub enum Phase {
     Downloading,
+    Offline,
     Loading,
     Warming,
 }
@@ -747,9 +748,9 @@ mod tests {
     }
 }
 
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum EngineError {
-    #[error("model download failed: {0}")]
+    #[error("Couldn't download the speech model. {0}")]
     Download(String),
     #[error("model failed to load: {0}")]
     Load(String),
