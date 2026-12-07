@@ -256,7 +256,10 @@ impl Updater {
             self.defer_install(cached, kind, "Could not restart after updating");
             return;
         };
-        if matches!(kind, InstallKind::Automatic) && !can_replace_bundle() {
+        let attempt = attempt_marker();
+        if matches!(kind, InstallKind::Automatic)
+            && (!can_replace_bundle() || attempted(&attempt, &cached.update.version))
+        {
             self.restore_ready(cached);
             return;
         }
@@ -304,7 +307,10 @@ impl Updater {
             InstallKind::Manual => None,
             InstallKind::Automatic => {
                 let reservation = meetings.as_ref().and_then(|m| m.reserve_for_update());
-                if reservation.is_none() || !app_is_quiet(&app) {
+                if reservation.is_none()
+                    || !app_is_quiet(&app)
+                    || std::fs::write(&attempt, &cached.update.version).is_err()
+                {
                     let _ = self.inner.inbox.send(Msg::UpdateAborted);
                     self.restore_ready(cached);
                     return;
@@ -357,6 +363,18 @@ impl Updater {
 fn check_due(last_check: SystemTime, now: SystemTime) -> bool {
     now.duration_since(last_check)
         .is_ok_and(|elapsed| elapsed >= CHECK_INTERVAL)
+}
+
+/// Records the version of the last automatic install. If an install reports success but the
+/// app that comes back is still the old one, the next launch would download the same update
+/// and restart again, once a minute. One automatic attempt per version rules that out. The
+/// tray action is not limited.
+fn attempt_marker() -> std::path::PathBuf {
+    crate::paths::app_support().join("auto-update-attempt")
+}
+
+fn attempted(marker: &std::path::Path, version: &str) -> bool {
+    std::fs::read_to_string(marker).is_ok_and(|last| last == version)
 }
 
 fn can_replace_bundle() -> bool {
@@ -454,7 +472,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_due, Duration, State, View, CHECK_INTERVAL};
+    use super::{attempted, check_due, Duration, State, View, CHECK_INTERVAL};
     use std::time::UNIX_EPOCH;
 
     #[test]
@@ -467,6 +485,16 @@ mod tests {
         ));
         assert!(check_due(last, last + CHECK_INTERVAL));
         assert!(check_due(last, last + CHECK_INTERVAL * 2));
+    }
+
+    #[test]
+    fn automatic_install_is_tried_once_per_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("auto-update-attempt");
+        assert!(!attempted(&marker, "0.1.12"));
+        std::fs::write(&marker, "0.1.12").unwrap();
+        assert!(attempted(&marker, "0.1.12"));
+        assert!(!attempted(&marker, "0.1.13"));
     }
 
     #[test]
