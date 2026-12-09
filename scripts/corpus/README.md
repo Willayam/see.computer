@@ -67,6 +67,20 @@ Adapters in the table with no live call were checked against stubbed HTTP respon
 
 To add a model, define its adapter and add an entry in `models.py`. Keep optional imports inside the adapter or its loader. Use a new key to keep results for a new model configuration alongside older hypotheses.
 
+## Measure dictation latency
+
+```sh
+.venv/bin/python latency.py run --list
+.venv/bin/python latency.py run --configs openai-file,openai-live,assemblyai-agent-fast --limit 3
+.venv/bin/python latency.py report /path/to/corpus/latency/RUN
+```
+
+The command plays clips at real-time speed and measures the time between key release and final text. It sends audio to the selected providers. A run can incur charges, and the tool does not estimate the cost.
+
+A run uses all verified clips by default. Use `--extra N` to sample other clips with `--seed`, or pass `--ids` to choose clips directly. Both providers use the same clip selection. Configurations with a missing key are skipped. The default `--gap` is 15 seconds between AssemblyAI session starts. OpenAI trials start 2 seconds apart.
+
+Each run saves private transcripts and timings under `latency/<utc-timestamp>/`. The summary contains timing and accuracy statistics. For AssemblyAI, the wait is measured to the last formatted turn. The session end column shows when the provider confirmed that no more text would come. To continue a run, repeat its selection options and add `--resume DIR`. The command reuses successful trials. Run `report DIR` to rebuild the summary with the latest verified references.
+
 ## Files in the corpus
 
 | Path | Record |

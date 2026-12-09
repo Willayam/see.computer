@@ -289,13 +289,18 @@ def soniox(wav, params):
         return result["text"]
 
 
+def openai_file_parts(audio, params):
+    return [
+        ("file", ("clip.wav", audio, "audio/wav")), ("model", (None, params["id"])),
+        *(("languages[]", (None, language)) for language in params["languages"]),
+    ]
+
+
 def openai(wav, params):
     with client("https://api.openai.com", "OPENAI_API_KEY") as api, wav.open("rb") as audio:
-        parts = [
-            ("file", ("clip.wav", audio, "audio/wav")), ("model", (None, params["id"])),
-            *(("languages[]", (None, language)) for language in params["languages"]),
-        ]
-        return request(api, "POST", "/v1/audio/transcriptions", files=parts).json()["text"]
+        return request(
+            api, "POST", "/v1/audio/transcriptions", files=openai_file_parts(audio, params),
+        ).json()["text"]
 
 
 def deepgram(wav, params):
