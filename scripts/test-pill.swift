@@ -73,7 +73,16 @@ final class PillProbe: NSObject, WKNavigationDelegate {
             const actual = actions.map(({action,id}) => [action,id]);
             const expected = [['copy',41],['copy',42],['copy',42],['discard',43]];
             if (JSON.stringify(actual) !== JSON.stringify(expected)) throw Error('Wrong take: ' + JSON.stringify(actual));
-            return 'Idle drawing stopped, listening resumed, and only the selected take could be copied or discarded.';
+            const card = document.getElementById('card');
+            send({kind:'level', index:1, name:'Letter', at:1000, total:1000, timesTyping:2.7});
+            listeners['pill-fitted']();
+            for (let i = 0; i < 4; i++) queuedFrames.splice(0).forEach(cb => cb(now += 1000 / 60));
+            if (!card.classList.contains('on')) throw Error('Level card did not open');
+            card.dispatchEvent(new MouseEvent('mouseenter'));
+            await new Promise(done => setTimeout(done, 4500));
+            if (card.classList.contains('on')) throw Error('Hovered level card stayed up');
+            if (!actions.some(({action}) => action === 'dismiss-level')) throw Error('Level card was not dismissed');
+            return 'Idle drawing stopped, listening resumed, only the selected take could be copied or discarded, and a hovered level card still went away.';
             """
         webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { response in
             switch response {

@@ -352,9 +352,12 @@ function showCard(payload) {
   fittedTimer = setTimeout(openCard, 400);
   if (fixed) fixTimer = setTimeout(hideCard, FIX_SHOWN_MS);
 }
-cardEl.addEventListener('mouseenter', () => clearTimeout(fixTimer));
+/* Only the fix card has a button to reach, so only it waits for the pointer.
+   A level card held by hover stayed up for good when the pointer rested where
+   it opened, or when its mouseleave never arrived. */
+cardEl.addEventListener('mouseenter', () => { if (cardKind === 'fixed') clearTimeout(fixTimer); });
 cardEl.addEventListener('mouseleave', () => {
-  if (carded && (cardKind === 'fixed' || cardKind === 'level')) fixTimer = setTimeout(hideCard, FIX_AFTER_HOVER_MS);
+  if (carded && cardKind === 'fixed') fixTimer = setTimeout(hideCard, FIX_AFTER_HOVER_MS);
 });
 /* The chip's own resting width, so the card looks like that chip stretching. */
 const CHIP_W = 46;
