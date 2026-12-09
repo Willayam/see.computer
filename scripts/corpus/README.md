@@ -53,13 +53,17 @@ The Whisper and Canary weights use the Hugging Face cache. The runner loads one 
 | `canary` | [`nvidia/canary-1b-v2`](https://huggingface.co/nvidia/canary-1b-v2), [ONNX weights](https://huggingface.co/istupakov/canary-1b-v2-onnx) | onnx-asr INT8 CPU and Whisper Tiny language detection | | Both clips |
 | `elevenlabs` | [`scribe_v3`](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) | Batch API | `ELEVENLABS_API_KEY` | No live call |
 | `assemblyai` | [`assemblyai-stt-3-7`](https://www.assemblyai.com/docs/pre-recorded-audio/api-reference/transcripts/submit) | Prerecorded API, EU | `ASSEMBLYAI_API_KEY` | No live call |
+| `assemblyai-streaming` | [`assemblyai-stt-3-7-realtime`](https://www.assemblyai.com/docs/streaming/select-the-speech-model), [EU endpoint](https://www.assemblyai.com/docs/streaming/endpoints-and-data-zones), [message sequence](https://www.assemblyai.com/docs/streaming/message-sequence), [accuracy settings](https://www.assemblyai.com/docs/streaming/getting-started/optimizing-accuracy-and-latency), [rate limits](https://www.assemblyai.com/docs/streaming/rate-limits) | Streaming API, EU. Max accuracy, automatic language switching, 1.2× playback. | `ASSEMBLYAI_API_KEY` | No live call |
+| `assemblyai-streaming-fast` | `assemblyai-stt-3-7-realtime` | The same, with `min_latency` | `ASSEMBLYAI_API_KEY` | No live call |
+| `assemblyai-agent` | `assemblyai-stt-3-7-realtime-agent` | The same, with the model AssemblyAI recommends for voice agents | `ASSEMBLYAI_API_KEY` | No live call |
+| `assemblyai-agent-fast` | `assemblyai-stt-3-7-realtime-agent` | The agent model with `min_latency` | `ASSEMBLYAI_API_KEY` | No live call |
 | `soniox` | [`stt-async-v6`](https://docs.soniox.com/stt/models), [async API](https://docs.soniox.com/stt/async/async-transcription) | Async API | `SONIOX_API_KEY` | No live call |
 | `openai` | [`gpt-transcribe`](https://developers.openai.com/api/docs/guides/speech-to-text) | Audio Transcriptions API | `OPENAI_API_KEY` | No live call |
 | `deepgram` | [`nova-3`](https://developers.deepgram.com/docs/multilingual-code-switching) | Prerecorded API, multilingual | `DEEPGRAM_API_KEY` | Both clips |
 | `gemini` | [`gemini-4-carbon`](https://aistudio.google.com/docs/models/gemini-4-carbon), [audio requests](https://aistudio.google.com/docs/audio) | Gemini API, audio and a verbatim prompt | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | No live call |
 | `speechmatics` | [`melia-1`](https://docs.speechmatics.com/speech-to-text/models#melia-1), [Batch API](https://docs.speechmatics.com/api-ref/batch/create-a-new-job) | Batch API, EU1 | `SPEECHMATICS_API_KEY` | No live call |
 
-Adapters in the table with no live call were checked against stubbed HTTP responses. The Swedish and English fixtures are separate short clips. On the English clip, KBLab Large produced Swedish despite the transcription setting. KBLab Small made two word errors. The other four tested adapters matched the words in both fixtures after normalization.
+Adapters in the table with no live call were checked against stubbed HTTP responses or a local WebSocket server. The Swedish and English fixtures are separate short clips. On the English clip, KBLab Large produced Swedish despite the transcription setting. KBLab Small made two word errors. The other four tested adapters matched the words in both fixtures after normalization.
 
 To add a model, define its adapter and add an entry in `models.py`. Keep optional imports inside the adapter or its loader. Use a new key to keep results for a new model configuration alongside older hypotheses.
 

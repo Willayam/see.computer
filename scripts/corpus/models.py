@@ -1,5 +1,6 @@
 """Model adapters. Import inference and HTTP dependencies only when needed."""
 
+import asyncio
 import base64
 from contextlib import suppress
 from dataclasses import dataclass
@@ -11,10 +12,12 @@ from pathlib import Path
 import subprocess
 import time
 from typing import Callable
+from urllib.parse import urlencode
 import wave
 
 
 LANGUAGES = ["sv", "en"]
+ASSEMBLYAI_STREAM_TIMEOUT = 20
 DEFAULT_BINARY = "/Applications/see.computer.app/Contents/MacOS/see-computer"
 WHISPER = {
     "runtime": "faster-whisper", "device": "cpu", "compute_type": "int8", "task": "transcribe",
@@ -181,6 +184,91 @@ def assemblyai(wav, params):
         return result["text"]
 
 
+def assemblyai_streaming(wav, params):
+    from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
+
+    rate = params["sample_rate"]
+    try:
+        with wave.open(str(wav), "rb") as audio:
+            if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (rate, 1, 2):
+                raise CallError("Expected 16 kHz mono PCM16 audio")
+            duration = audio.getnframes() / (rate * params["playback_rate"])
+            return asyncio.run(asyncio.wait_for(
+                _stream_assemblyai(audio, params), duration + ASSEMBLYAI_STREAM_TIMEOUT,
+            ))
+    except (TimeoutError, asyncio.TimeoutError):
+        raise CallError("AssemblyAI streaming session timed out") from None
+    except InvalidStatus as error:
+        status = error.response.status_code
+        raise CallError(f"AssemblyAI streaming HTTP {status}", account=status in (401, 402, 403, 429)) from None
+    except ConnectionClosed as error:
+        code = error.rcvd.code if error.rcvd else None
+        raise CallError(f"AssemblyAI streaming closed before Termination (code {code})", account=code == 1008) from None
+    except (WebSocketException, OSError, EOFError, wave.Error, ValueError) as error:
+        raise CallError(f"AssemblyAI streaming failed ({type(error).__name__})") from None
+
+
+async def _stream_assemblyai(audio, params):
+    from websockets.asyncio.client import connect
+
+    rate = params["sample_rate"]
+    query = urlencode({
+        "speech_model": params["id"], "sample_rate": rate, "encoding": params["encoding"],
+        "mode": params["mode"], "include_partial_turns": "false",
+    })
+    headers = {"Authorization": os.environ["ASSEMBLYAI_API_KEY"]}
+    async with connect(f'{params["endpoint"]}?{query}', additional_headers=headers,
+                       open_timeout=10, close_timeout=3) as ws:
+        async def receive():
+            message = json.loads(await ws.recv())
+            if not isinstance(message, dict):
+                raise CallError("Invalid AssemblyAI streaming message")
+            if message.get("type") == "Error":
+                code = message.get("error_code")
+                code = code if isinstance(code, int) else None
+                raise CallError(f"AssemblyAI streaming session failed (code {code})", account=code == 1008)
+            return message
+
+        begin = await receive()
+        if begin.get("type") != "Begin":
+            raise CallError("Expected AssemblyAI streaming Begin")
+        configuration = begin.get("configuration", {})
+        if not isinstance(configuration, dict):
+            raise CallError("Invalid AssemblyAI streaming configuration")
+        model = configuration.get("model")
+        if model is not None and model != params["id"]:
+            raise CallError("Provider reported a different model")
+
+        remaining = audio.getnframes()
+        min_frames = rate // 20
+        while remaining:
+            frames = min(remaining, rate // 10)
+            if remaining - frames < min_frames:
+                frames = remaining
+            chunk = audio.readframes(frames)
+            if len(chunk) != 2 * frames:
+                raise CallError("Incomplete WAV audio")
+            # Merge a short tail into the previous chunk. Pad clips under 50 ms.
+            chunk = chunk.ljust(2 * min_frames, b"\0")
+            await asyncio.sleep(len(chunk) / (2 * rate * params["playback_rate"]))
+            await ws.send(chunk)
+            remaining -= frames
+
+        # Terminate flushes the last formatted turn before acknowledging the session end.
+        await ws.send(json.dumps({"type": "Terminate"}))
+        turns = []
+        while True:
+            message = await receive()
+            if message.get("type") == "Termination":
+                return " ".join(turns)
+            if message.get("type") == "Turn" and message.get("end_of_turn") and message.get("turn_is_formatted"):
+                transcript = message.get("transcript")
+                if not isinstance(transcript, str):
+                    raise CallError("Invalid AssemblyAI streaming transcript")
+                if transcript.strip():
+                    turns.append(transcript.strip())
+
+
 def soniox(wav, params):
     with client("https://api.soniox.com", "SONIOX_API_KEY") as api:
         with wav.open("rb") as audio:
@@ -282,6 +370,13 @@ class Model:
         return None
 
 
+def assemblyai_stream(model, mode):
+    return Model("cloud", ("ASSEMBLYAI_API_KEY",), assemblyai_streaming, {
+        "id": model, "endpoint": "wss://streaming.eu.assemblyai.com/v3/ws",
+        "sample_rate": 16000, "encoding": "pcm_s16le", "mode": mode, "playback_rate": 1.2,
+    }, ("websockets",))
+
+
 REGISTRY = {
     "parakeet": Model("local", (), parakeet, {
         "id": "nvidia/parakeet-tdt-0.6b-v3", "runtime": "app-cli", "language": "auto",
@@ -308,6 +403,10 @@ REGISTRY = {
     "assemblyai": Model("cloud", ("ASSEMBLYAI_API_KEY",), assemblyai, {
         "id": "assemblyai-stt-3-7", "language_codes": LANGUAGES, "region": "eu",
     }, ("httpx",)),
+    "assemblyai-streaming": assemblyai_stream("assemblyai-stt-3-7-realtime", "max_accuracy"),
+    "assemblyai-streaming-fast": assemblyai_stream("assemblyai-stt-3-7-realtime", "min_latency"),
+    "assemblyai-agent": assemblyai_stream("assemblyai-stt-3-7-realtime-agent", "max_accuracy"),
+    "assemblyai-agent-fast": assemblyai_stream("assemblyai-stt-3-7-realtime-agent", "min_latency"),
     "soniox": Model("cloud", ("SONIOX_API_KEY",), soniox, {
         "id": "stt-async-v6", "language_hints": LANGUAGES,
     }, ("httpx",)),
