@@ -221,7 +221,7 @@ pub fn show(app: &AppHandle) {
     }
     let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("setup.html".into()))
         .title("Set up see.computer")
-        .inner_size(460.0, 520.0)
+        .inner_size(460.0, 580.0)
         .resizable(false)
         .minimizable(false)
         .maximizable(false)
