@@ -4,7 +4,6 @@ mod align;
 mod boost;
 mod cli;
 mod clip;
-#[cfg(test)]
 mod cloud;
 mod config;
 mod context;
@@ -111,6 +110,7 @@ fn main() {
         session::Wiring {
             mic,
             engine: engine::Loader::Models(engine::Models::default_root()),
+            cloud: cloud::Cloud::off(),
             recorder: recorder::Recorder::screencapture(paths::documents()),
             paste: paste::Paste::system(ledger.clone(), readback),
             pill: pill_tx,

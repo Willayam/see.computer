@@ -239,6 +239,10 @@ pub struct Stream {
 }
 
 impl Stream {
+    pub fn is_live(&self) -> bool {
+        self.tx.is_some()
+    }
+
     pub fn feed(&self, audio: &Audio16k) {
         if let Some(tx) = &self.tx {
             let mut status = self.status.lock().unwrap();

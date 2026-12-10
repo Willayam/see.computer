@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crate::clip;
+use crate::cloud;
 use crate::engine::{self, EngineError, JobId, Progress};
 use crate::mic::{self, Mic};
 use crate::paste;
@@ -32,10 +33,17 @@ struct LateJob {
     screen: Option<Screen>,
 }
 
+pub enum Race {
+    Both,
+    LocalOnly,
+    Holding(Result<engine::Transcription, EngineError>),
+}
+
 pub enum Session {
     Idle,
     Dictating {
         armed: mic::Armed,
+        cloud: cloud::Stream,
         since: Instant,
         /// 16 kHz samples already drained to the engine, so release math sees
         /// the whole utterance, not just the tail.
@@ -48,6 +56,7 @@ pub enum Session {
     Transcribing {
         job: JobId,
         since: Instant,
+        race: Race,
         /// The whole utterance, saved to disk if the engine misses the deadline.
         audio: mic::Audio16k,
         screen: Screen,
@@ -155,6 +164,7 @@ pub enum Msg {
     },
     UpdateAborted,
     Engine(engine::Event),
+    Cloud(u64, cloud::Report),
     Packaged(Turn, Result<Packaged, String>),
     Paste(Turn, paste::Outcome),
 }
@@ -165,9 +175,16 @@ impl From<engine::Event> for Msg {
     }
 }
 
+impl From<(u64, cloud::Report)> for Msg {
+    fn from((utterance, report): (u64, cloud::Report)) -> Self {
+        Msg::Cloud(utterance, report)
+    }
+}
+
 pub struct Wiring {
     pub mic: mic::Source,
     pub engine: engine::Loader,
+    pub cloud: cloud::Cloud,
     pub recorder: Recorder,
     pub paste: paste::Paste,
     pub pill: Sender<PillEvent>,
@@ -196,6 +213,7 @@ pub const MIN_RECORDING: Duration = Duration::from_millis(600);
 /// While Dictating the controller checks the physical key this often, so a
 /// lost key-up event (the classic hold-to-talk failure) cannot strand it.
 pub const RELEASE_POLL: Duration = Duration::from_millis(200);
+pub const CLOUD_BUDGET: Duration = Duration::from_millis(300);
 pub const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// This covers packaging a half-hour recording.
 pub const PACKAGE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -208,6 +226,7 @@ struct Controller {
     mic_source: mic::Source,
     engine: engine::Worker,
     engine_loader: engine::Loader,
+    cloud: cloud::Cloud,
     recorder: Recorder,
     paste: paste::Paste,
     pill: Sender<PillEvent>,
@@ -263,6 +282,7 @@ impl Controller {
             mic_source,
             engine,
             engine_loader,
+            cloud: wiring.cloud,
             recorder: wiring.recorder,
             paste: wiring.paste,
             pill: wiring.pill,
@@ -342,7 +362,7 @@ impl Controller {
     /// | TranscribingTake | notice/ignore | ignore | discard/idle | matching job packages | timeout/quit |
     /// | PackagingTake | notice/ignore | ignore | ignore | matching `Turn` pastes | timeout/quit |
     /// | Pasting | ignore | ignore | ignore | matching `Turn` ends | timeout/quit |
-    fn step(&mut self, msg: Msg) {
+    fn step(&mut self, mut msg: Msg) {
         if let Msg::Engine(engine::Event::Timing(job, timing)) = msg {
             let state = session_label(&self.session);
             self.trail.note(state, "EngineTiming", &format!(
@@ -364,6 +384,20 @@ impl Controller {
         }
         let from = session_label(&self.session);
         let message = msg_label(&msg);
+        if let Msg::Cloud(utterance, report) = &mut msg {
+            if matches!(&report.outcome, cloud::Outcome::Text(text) if stray_letter(text.as_str()))
+            {
+                report.outcome = cloud::Outcome::Missed(cloud::Miss::Empty);
+            }
+            self.trail.note(
+                from,
+                message,
+                &format!("outcome={} {}", report.outcome.label(), report.timings()),
+            );
+            if *utterance != self.utterance {
+                return;
+            }
+        }
         if let Msg::TriggerEdge { at, .. } = msg {
             self.trail.record_at(from, message, from, at);
             return;
@@ -486,7 +520,9 @@ impl Controller {
             self.gesture.request_unlock();
         }
         let to = session_label(&self.session);
-        self.trail.record(from, message, to);
+        if message != "Cloud" {
+            self.trail.record(from, message, to);
+        }
     }
 
     fn step_session(&mut self, msg: Msg) {
@@ -533,6 +569,7 @@ impl Controller {
                             self.show(Activity::Listening);
                             Session::Dictating {
                                 armed,
+                                cloud: self.cloud.begin(self.utterance, self.tx.clone()),
                                 since: Instant::now(),
                                 fed: 0,
                                 capture_dir: self.recorder.session_dir().ok(),
@@ -548,6 +585,7 @@ impl Controller {
             (
                 Session::Dictating {
                     armed,
+                    cloud,
                     fed,
                     capture_dir,
                     captures,
@@ -557,6 +595,7 @@ impl Controller {
                 },
                 Msg::MainReleased,
             ) if captures.is_empty() => {
+                let since = Instant::now();
                 if let Some(dir) = capture_dir {
                     let _ = std::fs::remove_dir_all(dir);
                 }
@@ -582,12 +621,19 @@ impl Controller {
                     Session::Idle
                 } else if let Some(audio) = audio {
                     let whole = self.take_heard(&audio);
+                    let race = if cloud.is_live() {
+                        Race::Both
+                    } else {
+                        Race::LocalOnly
+                    };
+                    cloud.finish(&audio);
                     match self.engine.submit(audio) {
                         Ok(job) => {
                             self.show(Activity::Transcribing);
                             Session::Transcribing {
                                 job,
-                                since: Instant::now(),
+                                since,
+                                race,
                                 audio: whole,
                                 screen,
                             }
@@ -685,6 +731,7 @@ impl Controller {
             (
                 Session::Dictating {
                     armed,
+                    cloud,
                     since,
                     fed,
                     mut capture_dir,
@@ -700,6 +747,7 @@ impl Controller {
                 self.take_screenshot(&mut capture_dir, &mut captures, at_ms);
                 Session::Dictating {
                     armed,
+                    cloud,
                     since,
                     fed,
                     capture_dir,
@@ -711,6 +759,7 @@ impl Controller {
             (
                 Session::Dictating {
                     armed,
+                    cloud,
                     since,
                     fed,
                     capture_dir,
@@ -748,6 +797,7 @@ impl Controller {
                 };
                 Session::Dictating {
                     armed,
+                    cloud,
                     since,
                     fed,
                     capture_dir,
@@ -759,6 +809,7 @@ impl Controller {
             (
                 Session::Dictating {
                     armed,
+                    cloud,
                     since,
                     fed,
                     capture_dir,
@@ -770,6 +821,7 @@ impl Controller {
             ) => self.close_dictating_clip(
                 Session::Dictating {
                     armed,
+                    cloud,
                     since,
                     fed,
                     capture_dir,
@@ -815,64 +867,91 @@ impl Controller {
                 Msg::Engine(engine::Event::Done(done, _result)),
             ) if job != done => state,
             (
+                state @ Session::Transcribing {
+                    race: Race::Holding(_),
+                    ..
+                },
+                Msg::Engine(engine::Event::Done(_, _)),
+            ) => state,
+            (
                 Session::Transcribing {
-                    audio: whole,
+                    job,
+                    since,
+                    audio,
                     screen,
+                    race: Race::Both,
+                },
+                Msg::Engine(engine::Event::Done(_, result)),
+            ) if since.elapsed() < CLOUD_BUDGET => Session::Transcribing {
+                job,
+                since,
+                audio,
+                screen,
+                race: Race::Holding(result),
+            },
+            (
+                Session::Transcribing {
+                    audio,
+                    screen,
+                    since,
                     ..
                 },
                 Msg::Engine(engine::Event::Done(_, result)),
-            ) => {
-                if let Some(why) = match &result {
-                    Ok(engine::Transcription { text: None, .. }) => Some("no-text"),
-                    Ok(engine::Transcription {
-                        text: Some(text), ..
-                    }) if stray_letter(text.as_str()) => Some("stray-letter"),
-                    Ok(_) => None,
-                    Err(_) => Some("error"),
-                } {
-                    self.keep_empty(why, &whole);
-                }
-                match result {
-                    Ok(engine::Transcription {
-                        text: Some(text),
-                        audio,
+            ) => self.finish_local(result, audio, screen, since),
+            (
+                Session::Transcribing {
+                    since,
+                    audio,
+                    screen,
+                    race: Race::Both | Race::Holding(_),
+                    ..
+                },
+                Msg::Cloud(
+                    _,
+                    cloud::Report {
+                        outcome: cloud::Outcome::Text(text),
                         ..
-                    }) if !stray_letter(text.as_str()) => {
-                        let spoken = audio.as_ref().map(crate::mic::Audio16k::duration);
-                        let id = self.ledger.mint();
-                        if let Some(audio) = audio {
-                            self.ledger.dictated(&id, text.as_str(), audio);
-                            let _ = screen.send(id.clone());
-                        }
-                        self.ledger
-                            .context(&id, &self.engine.context_used(), text.as_str());
-                        self.history.record(text.as_str(), spoken);
-                        crate::setup::note_dictation();
-                        {
-                            let held = crate::pill::Held {
-                                text: text.as_str().to_owned(),
-                                note: None,
-                                clipboard: text.as_str().to_owned(),
-                                ..Default::default()
-                            };
-                            self.begin_paste(
-                                text.followed_by_space(),
-                                paste::Clipboard::RestorePrior,
-                                held,
-                                Some(id),
-                            )
-                        }
-                    }
-                    Ok(_) => {
-                        self.finish(Notice::NothingHeard);
-                        Session::Idle
-                    }
-                    Err(error) => {
-                        self.finish(Notice::TranscriptionFailed(error.to_string()));
-                        Session::Idle
-                    }
-                }
-            }
+                    },
+                ),
+            ) => self.paste_dictation(text, Some(audio), screen, since, "cloud"),
+            (
+                Session::Transcribing {
+                    job,
+                    since,
+                    audio,
+                    screen,
+                    race: Race::Both,
+                },
+                Msg::Cloud(
+                    _,
+                    cloud::Report {
+                        outcome: cloud::Outcome::Missed(_),
+                        ..
+                    },
+                ),
+            ) => Session::Transcribing {
+                job,
+                since,
+                audio,
+                screen,
+                race: Race::LocalOnly,
+            },
+            (
+                Session::Transcribing {
+                    since,
+                    audio,
+                    screen,
+                    race: Race::Holding(result),
+                    ..
+                },
+                Msg::Cloud(
+                    _,
+                    cloud::Report {
+                        outcome: cloud::Outcome::Missed(_),
+                        ..
+                    },
+                ),
+            ) => self.finish_local(result, audio, screen, since),
             (state @ Session::TranscribingTake { .. }, Msg::MainPressed) => {
                 self.flash(Notice::StillTranscribing);
                 state
@@ -997,6 +1076,7 @@ impl Controller {
     fn close_dictating_clip(&mut self, state: Session, at: Instant) -> Session {
         let Session::Dictating {
             armed,
+            cloud,
             since,
             fed,
             mut capture_dir,
@@ -1031,6 +1111,7 @@ impl Controller {
         }
         Session::Dictating {
             armed,
+            cloud,
             since,
             fed,
             capture_dir,
@@ -1053,6 +1134,11 @@ impl Controller {
     fn deadline(&self) -> Option<Instant> {
         match &self.session {
             Session::Dictating { .. } => Some(self.next_mic_poll),
+            Session::Transcribing {
+                since,
+                race: Race::Holding(_),
+                ..
+            } => Some(*since + CLOUD_BUDGET),
             Session::Transcribing { since, .. } | Session::TranscribingTake { since, .. } => {
                 Some(*since + TRANSCRIBE_TIMEOUT)
             }
@@ -1073,11 +1159,15 @@ impl Controller {
                 self.gesture.request_unlock();
                 self.trail.record("Dictating", "MissedRelease", "Dictating");
                 self.step(Msg::MainReleased);
-            } else if let Session::Dictating { armed, fed, .. } = &mut self.session {
+            } else if let Session::Dictating {
+                armed, cloud, fed, ..
+            } = &mut self.session
+            {
                 if let Some(audio) = self.mic.as_mut().map(|mic| mic.drain(armed)) {
                     if !audio.samples().is_empty() {
                         *fed += audio.samples().len();
                         self.heard.extend_from_slice(audio.samples());
+                        cloud.feed(&audio);
                         self.engine.feed(audio);
                     }
                 }
@@ -1091,12 +1181,23 @@ impl Controller {
             Session::Transcribing { .. } | Session::TranscribingTake { .. }
         ) {
             let from = session_label(&self.session);
-            match std::mem::replace(&mut self.session, Session::Idle) {
+            let message = match std::mem::replace(&mut self.session, Session::Idle) {
+                Session::Transcribing {
+                    since,
+                    audio,
+                    screen,
+                    race: Race::Holding(result),
+                    ..
+                } => {
+                    self.session = self.finish_local(result, audio, screen, since);
+                    "CloudBudget"
+                }
                 Session::Transcribing {
                     job, audio, screen, ..
                 } => {
                     let notice = self.keep_late(job, &audio, screen);
                     self.finish(notice);
+                    "Timeout"
                 }
                 Session::TranscribingTake {
                     job,
@@ -1111,11 +1212,12 @@ impl Controller {
                     self.keep_late(job, &audio, screen);
                     self.session =
                         self.spawn_take_package(take, duration_ms, engine::Transcription::empty());
+                    "Timeout"
                 }
-                _ => {}
-            }
+                _ => unreachable!(),
+            };
             let to = session_label(&self.session);
-            self.trail.record(from, "Timeout", to);
+            self.trail.record(from, message, to);
             return;
         }
         let from = session_label(&self.session);
@@ -1366,6 +1468,76 @@ impl Controller {
         }
     }
 
+    fn finish_local(
+        &mut self,
+        result: Result<engine::Transcription, EngineError>,
+        whole: mic::Audio16k,
+        screen: Screen,
+        since: Instant,
+    ) -> Session {
+        match result {
+            Ok(engine::Transcription {
+                text: Some(text),
+                audio,
+                ..
+            }) if !stray_letter(text.as_str()) => {
+                self.paste_dictation(text, audio, screen, since, "local")
+            }
+            Ok(transcription) => {
+                let why = if transcription.text.is_some() {
+                    "stray-letter"
+                } else {
+                    "no-text"
+                };
+                self.keep_empty(why, &whole);
+                self.finish(Notice::NothingHeard);
+                Session::Idle
+            }
+            Err(error) => {
+                self.keep_empty("error", &whole);
+                self.finish(Notice::TranscriptionFailed(error.to_string()));
+                Session::Idle
+            }
+        }
+    }
+
+    fn paste_dictation(
+        &mut self,
+        text: Text,
+        audio: Option<mic::Audio16k>,
+        screen: Screen,
+        since: Instant,
+        engine: &str,
+    ) -> Session {
+        let spoken = audio.as_ref().map(mic::Audio16k::duration);
+        let id = self.ledger.mint();
+        if let Some(audio) = audio {
+            self.ledger.dictated(&id, text.as_str(), audio);
+            let _ = screen.send(id.clone());
+        }
+        self.ledger
+            .context(&id, &self.engine.context_used(), text.as_str());
+        self.history.record(text.as_str(), spoken);
+        crate::setup::note_dictation();
+        let held = crate::pill::Held {
+            text: text.as_str().to_owned(),
+            note: None,
+            clipboard: text.as_str().to_owned(),
+            ..Default::default()
+        };
+        self.trail.note(
+            "Transcribing",
+            "DictationPaste",
+            &format!("engine={engine} wait_ms={}", since.elapsed().as_millis()),
+        );
+        self.begin_paste(
+            text.followed_by_space(),
+            paste::Clipboard::RestorePrior,
+            held,
+            Some(id),
+        )
+    }
+
     /// `held` is what the pill shows if nothing turns out to be able to receive
     /// the text. It rides with the state, so it cannot outlive the paste.
     fn begin_paste(
@@ -1554,6 +1726,7 @@ fn session_label(session: &Session) -> &'static str {
 pub fn msg_label(message: &Msg) -> &'static str {
     match message {
         Msg::Engine(engine::Event::Timing(..)) => "EngineTiming",
+        Msg::Cloud(..) => "Cloud",
         Msg::Deadline(_) => "Deadline",
         Msg::MainPressed => "MainPressed",
         Msg::MainReleased => "MainReleased",
