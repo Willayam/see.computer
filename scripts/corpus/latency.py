@@ -38,6 +38,7 @@ ASSEMBLYAI_MIN_BYTES = 2 * PCM_RATE // 50
 RESPONSE_TIMEOUT = 30
 # OpenAI has no documented limit on session starts. AssemblyAI's free tier allows five a minute.
 OPENAI_GAP = 2
+FORCE_TIMEOUT = 3
 ERROR_LABEL = re.compile(r"[A-Za-z0-9_.\[\]-]{1,80}")
 ASSEMBLYAI_RATE_LIMIT = "Unauthorized Connection: Too many concurrent sessions"
 ASSEMBLYAI_ACCOUNT_ERRORS = (
@@ -52,6 +53,12 @@ class Config:
     model: str
     languages: tuple = ()
     assemblyai: dict | None = None
+    force: bool = False
+
+
+def forced(mode):
+    params = {**REGISTRY["assemblyai-agent"].params, "mode": mode}
+    return Config(ASSEMBLYAI_KEY, params["id"], assemblyai=params, force=True)
 
 
 CONFIGS = {
@@ -64,6 +71,10 @@ CONFIGS = {
         name: Config(ASSEMBLYAI_KEY, REGISTRY[name].params["id"], assemblyai=REGISTRY[name].params)
         for name in ("assemblyai-agent", "assemblyai-agent-fast", "assemblyai-streaming", "assemblyai-streaming-fast")
     },
+    # The agent model answers every ForceEndpoint with one final turn, so the client knows the text is complete.
+    "assemblyai-agent-force": forced("max_accuracy"),
+    "assemblyai-agent-fast-force": forced("min_latency"),
+    "assemblyai-agent-manual": forced("manual"),
 }
 
 
@@ -84,7 +95,10 @@ class PolicyClose(CallError):
 class Timing:
     audio_s: float | None = None
     started: float | None = None
+    opened: float | None = None
     ready: float | None = None
+    forced: float | None = None
+    complete: bool | None = None
     first_text: float | None = None
     final: float | None = None
     closed: float | None = None
@@ -188,7 +202,7 @@ async def wait_for_event(ws, kind):
             return event, received
 
 
-async def send_audio(ws, pcm, timing, assemblyai):
+async def send_audio(ws, pcm, timing, assemblyai, force):
     sent_at_stop = 0
     frames = round(timing.audio_s * PCM_RATE)
     for start in range(0, frames, BLOCK_FRAMES):
@@ -213,21 +227,42 @@ async def send_audio(ws, pcm, timing, assemblyai):
             }))
         if time.monotonic() <= timing.stop:
             sent_at_stop = end
-    # Terminate flushes the formatted turn itself, so a separate ForceEndpoint is unnecessary.
-    await ws.send(json.dumps({"type": "Terminate" if assemblyai else "input_audio_buffer.commit"}))
+    if force:
+        await ws.send(json.dumps({"type": "ForceEndpoint"}))
+        timing.forced = time.monotonic()
+    else:
+        # Terminate flushes the formatted turn itself.
+        await ws.send(json.dumps({"type": "Terminate" if assemblyai else "input_audio_buffer.commit"}))
 
 
-async def read_assemblyai(ws, timing):
+def joined(turns):
+    return " ".join(text for _, text in sorted(turns.items()) if text)
+
+
+async def read_assemblyai(ws, timing, force):
     turns = {}
-    last_final = None
+    last_final = pasted = None
+    terminated = False
     while True:
-        event, received = await receive(ws)
+        try:
+            event, received = await asyncio.wait_for(receive(ws), FORCE_TIMEOUT if force else None)
+        except TimeoutError:
+            if not terminated and timing.forced is not None and time.monotonic() - timing.forced >= FORCE_TIMEOUT:
+                terminated = True
+                await ws.send(json.dumps({"type": "Terminate"}))
+            continue
         if event.get("type") == "Termination":
+            timing.closed = received
+            if force:
+                if pasted is None:
+                    raise CallError("No reply to ForceEndpoint")
+                timing.complete = pasted == joined(turns)
+                return pasted
             if last_final is None:
                 raise CallError("No formatted final turn")
             # The client cannot know the text is complete before this message when the last turn ended early.
-            timing.final, timing.closed = last_final, received
-            return " ".join(text for _, text in sorted(turns.items()) if text)
+            timing.final = last_final
+            return joined(turns)
         if event.get("type") == "Turn":
             transcript = timing.see_text(event["transcript"], received)
             if event.get("end_of_turn") and event.get("turn_is_formatted"):
@@ -236,6 +271,10 @@ async def read_assemblyai(ws, timing):
                     raise CallError("Invalid turn order")
                 turns[order] = transcript
                 last_final = received
+                if timing.forced is not None and not terminated:
+                    # The app would paste here. Text that arrives later counts against the trial.
+                    timing.final, pasted, terminated = received, joined(turns), True
+                    await ws.send(json.dumps({"type": "Terminate"}))
 
 
 async def read_openai(ws, timing):
@@ -291,6 +330,7 @@ async def stream_audio(pcm, config, timing):
     timing.started = time.monotonic()
     async with connect(url, additional_headers={"Authorization": authorization},
                        open_timeout=10, close_timeout=3) as ws:
+        timing.opened = time.monotonic()
         if params is not None:
             event, timing.ready = await wait_for_event(ws, "Begin")
             effective = event.get("configuration", {})
@@ -312,9 +352,9 @@ async def stream_audio(pcm, config, timing):
             }))
             _, timing.ready = await wait_for_event(ws, "session.updated")
 
-        reader = read_assemblyai if params is not None else read_openai
-        sending = asyncio.create_task(send_audio(ws, pcm, timing, params is not None))
-        receiving = asyncio.create_task(reader(ws, timing))
+        reader = read_assemblyai(ws, timing, config.force) if params is not None else read_openai(ws, timing)
+        sending = asyncio.create_task(send_audio(ws, pcm, timing, params is not None, config.force))
+        receiving = asyncio.create_task(reader)
         try:
             _, transcript = await asyncio.gather(sending, receiving)
             return transcript
@@ -372,7 +412,8 @@ async def measure(name, config, clip_id, wav, gap, next_start):
         next_start = max(next_start, time.monotonic() + retry_delay)
     return {
         "id": clip_id, "config": name, "at": now(), "retries": retries,
-        "audio_s": timing.audio_s, "ready_ms": elapsed_ms(timing.ready, timing.started),
+        "audio_s": timing.audio_s, "open_ms": elapsed_ms(timing.opened, timing.started),
+        "ready_ms": elapsed_ms(timing.ready, timing.started), "complete": timing.complete,
         "first_text_ms": elapsed_ms(timing.first_text, timing.started),
         "backlog_ms": timing.backlog_ms,
         "after_stop_ms": elapsed_ms(timing.final, timing.stop) if timing.final is not None else None,
@@ -456,7 +497,7 @@ def summary(root, folder):
     trials = {name: rows for name, rows in trials.items() if rows}
     lines = ["# Dictation latency", "", "## Timing in milliseconds", "", *table((
         "Configuration", "Trials", "Errors", "Retries", "Median", "P75", "P90", "P95",
-        "Max", "≤150", "≤300", "≤500", "≤1000", "Session end median", "Ready median", "First text median", "Backlogged",
+        "Max", "≤150", "≤300", "≤500", "≤1000", "Session end median", "Complete", "Socket open median", "Ready median", "First text median", "Backlogged",
     ))]
     lengths = ["", "## Median after stop by clip length in milliseconds", "", *table((
         "Configuration", "<5 s", "5 to 15 s", ">15 s",
@@ -468,6 +509,7 @@ def summary(root, folder):
     for name, rows in trials.items():
         good = [trial for trial in rows if successful(trial)]
         waits = [trial["after_stop_ms"] for trial in good]
+        checked = [trial for trial in good if trial.get("complete") is not None]
         cuts = quantiles(waits, n=20, method="inclusive") if len(waits) > 1 else waits * 19
         percentiles = (cuts[14], cuts[17], cuts[18]) if cuts else (None, None, None)
         lines.append(row(
@@ -476,7 +518,9 @@ def summary(root, folder):
             ms(max(waits, default=None)),
             *(f"{sum(wait <= threshold for wait in waits) / len(waits):.1%}" if waits else "n/a"
               for threshold in (150, 300, 500, 1000)),
-            ms(median_field(good, "closed_ms")), ms(median_field(rows, "ready_ms")), ms(median_field(rows, "first_text_ms")),
+            ms(median_field(good, "closed_ms")),
+            f'{sum(trial["complete"] for trial in checked)}/{len(checked)}' if checked else "n/a",
+            ms(median_field(rows, "open_ms")), ms(median_field(rows, "ready_ms")), ms(median_field(rows, "first_text_ms")),
             sum((trial["backlog_ms"] or 0) > 0 for trial in rows),
         ))
         short = [trial for trial in good if trial["audio_s"] < 5]

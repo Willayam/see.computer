@@ -79,7 +79,7 @@ The command plays clips at real-time speed and measures the time between key rel
 
 A run uses all verified clips by default. Use `--extra N` to sample other clips with `--seed`, or pass `--ids` to choose clips directly. Both providers use the same clip selection. Configurations with a missing key are skipped. The default `--gap` is 15 seconds between AssemblyAI session starts. OpenAI trials start 2 seconds apart.
 
-Each run saves private transcripts and timings under `latency/<utc-timestamp>/`. The summary contains timing and accuracy statistics. For AssemblyAI, the wait is measured to the last formatted turn. The session end column shows when the provider confirmed that no more text would come. To continue a run, repeat its selection options and add `--resume DIR`. The command reuses successful trials. Run `report DIR` to rebuild the summary with the latest verified references.
+Each run saves private transcripts and timings under `latency/<utc-timestamp>/`. The summary contains timing and accuracy statistics. For AssemblyAI, the wait is measured to the last formatted turn. The session end column shows when the provider confirmed that no more text would come. The `-force` and `-manual` configurations send `ForceEndpoint` at release and take the first final turn after it as the text to paste. The complete column counts the trials where no text arrived after that turn. To continue a run, repeat its selection options and add `--resume DIR`. The command reuses successful trials. Run `report DIR` to rebuild the summary with the latest verified references.
 
 ## Files in the corpus
 
