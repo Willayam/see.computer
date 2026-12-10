@@ -4,6 +4,8 @@ mod align;
 mod boost;
 mod cli;
 mod clip;
+#[cfg(test)]
+mod cloud;
 mod config;
 mod context;
 mod dictionary;
