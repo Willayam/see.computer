@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +47,7 @@ impl Cloud {
         }
     }
 
+    #[cfg(test)]
     pub fn off() -> Self {
         Self::new(Arc::new(AtomicBool::new(false)), PathBuf::new())
     }
@@ -129,12 +130,28 @@ impl Cloud {
             .append_pair("mode", "manual")
             .append_pair("include_partial_turns", "true");
         let mut request = url.as_str().into_client_request().ok()?;
-        request
-            .headers_mut()
-            .insert("authorization", key.parse().ok()?);
-        let addresses = (url.host_str()?, url.port_or_known_default()?)
-            .to_socket_addrs()
-            .ok()?;
+        let mut authorization: tungstenite::http::HeaderValue = key.parse().ok()?;
+        authorization.set_sensitive(true);
+        request.headers_mut().insert("authorization", authorization);
+        let port = url.port_or_known_default()?;
+        let addresses = match url.host()? {
+            url::Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
+            url::Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
+            url::Host::Domain(host) => {
+                // A system DNS lookup can exceed the take's startup deadline.
+                let output = process_output(
+                    Process::new("/usr/bin/dscacheutil").args(["-q", "host", "-a", "name", host]),
+                    deadline,
+                )?;
+                output
+                    .lines()
+                    .filter_map(|line| line.split_once(": "))
+                    .filter(|(field, _)| matches!(*field, "ip_address" | "ipv6_address"))
+                    .filter_map(|(_, ip)| ip.parse::<IpAddr>().ok())
+                    .map(|ip| SocketAddr::new(ip, port))
+                    .collect()
+            }
+        };
         for address in addresses {
             if status.lock().unwrap().cancelled {
                 return None;
@@ -176,8 +193,23 @@ fn read_key(deadline: Instant) -> Option<String> {
     if let Some(key) = std::env::var_os("SEE_COMPUTER_CLOUD_KEY") {
         return key.into_string().ok().filter(|key| !key.is_empty());
     }
-    let mut child = Process::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"])
+    let key = process_output(
+        Process::new("/usr/bin/security").args([
+            "find-generic-password",
+            "-s",
+            SERVICE,
+            "-a",
+            ACCOUNT,
+            "-w",
+        ]),
+        deadline,
+    )?;
+    let key = key.trim_end_matches(['\r', '\n']);
+    (!key.is_empty()).then(|| key.to_owned())
+}
+
+fn process_output(command: &mut Process, deadline: Instant) -> Option<String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -186,10 +218,9 @@ fn read_key(deadline: Instant) -> Option<String> {
     loop {
         match child.try_wait() {
             Ok(Some(exit)) if exit.success() => {
-                let mut key = String::new();
-                child.stdout.take()?.read_to_string(&mut key).ok()?;
-                let key = key.trim_end_matches(['\r', '\n']);
-                return (!key.is_empty()).then(|| key.to_owned());
+                let mut output = String::new();
+                child.stdout.take()?.read_to_string(&mut output).ok()?;
+                return Some(output);
             }
             Ok(Some(_)) => return None,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
@@ -341,7 +372,9 @@ fn ms(duration: Duration) -> u64 {
 #[derive(serde::Deserialize)]
 #[serde(tag = "type")]
 enum Event {
-    Begin,
+    Begin {
+        configuration: Option<Configuration>,
+    },
     Turn {
         turn_order: u64,
         end_of_turn: bool,
@@ -352,6 +385,12 @@ enum Event {
     Error,
     #[serde(other)]
     Other,
+}
+
+#[derive(serde::Deserialize)]
+struct Configuration {
+    model: Option<String>,
+    mode: Option<String>,
 }
 
 fn converse(
@@ -413,7 +452,13 @@ fn converse(
             Err(_) => break,
         };
         match message {
-            Some(Event::Begin) if !ready => {
+            Some(Event::Begin { configuration }) if !ready => {
+                if configuration.is_some_and(|config| {
+                    config.model.is_some_and(|model| model != MODEL)
+                        || config.mode.is_some_and(|mode| mode != "manual")
+                }) {
+                    return Err(Miss::Connect);
+                }
                 ready = true;
                 status.lock().unwrap().ready_ms = Some(ms(started.elapsed()));
             }

@@ -72,6 +72,7 @@ struct Panel {
     updater: crate::updater::Updater,
     meetings: crate::meeting::controller::Meetings,
     meeting_autostart: Arc<AtomicBool>,
+    cloud_enabled: Arc<AtomicBool>,
     status: Arc<Mutex<EngineStatus>>,
     settings_expanded: Arc<Mutex<bool>>,
     payloads: Arc<Mutex<Vec<Payload>>>,
@@ -96,6 +97,7 @@ pub struct Wiring {
     pub updater: crate::updater::Updater,
     pub meetings: crate::meeting::controller::Meetings,
     pub meeting_autostart: Arc<AtomicBool>,
+    pub cloud_enabled: Arc<AtomicBool>,
 }
 
 pub fn install(app: &AppHandle, wiring: Wiring) -> tauri::Result<()> {
@@ -111,6 +113,7 @@ pub fn install(app: &AppHandle, wiring: Wiring) -> tauri::Result<()> {
         updater,
         meetings,
         meeting_autostart,
+        cloud_enabled,
     } = wiring;
     let (reread, pokes) = std::sync::mpsc::channel::<()>();
     let panel = Panel {
@@ -125,6 +128,7 @@ pub fn install(app: &AppHandle, wiring: Wiring) -> tauri::Result<()> {
         updater,
         meetings,
         meeting_autostart,
+        cloud_enabled,
         status,
         settings_expanded: Arc::new(Mutex::new(false)),
         payloads: Arc::new(Mutex::new(Vec::new())),
@@ -378,6 +382,12 @@ impl Panel {
             None,
         ));
         rows.push(item(
+            "cloud-toggle",
+            "Cloud transcription",
+            self.cloud_enabled.load(Ordering::Relaxed),
+            None,
+        ));
+        rows.push(item(
             "meeting-autostart",
             "Auto-record meetings",
             self.meeting_autostart.load(Ordering::Relaxed),
@@ -486,6 +496,11 @@ impl Panel {
             }
             "meeting-autostart" => {
                 self.meeting_autostart.fetch_xor(true, Ordering::Relaxed);
+                self.save_config();
+                Some(self.main_rows())
+            }
+            "cloud-toggle" => {
+                self.cloud_enabled.fetch_xor(true, Ordering::Relaxed);
                 self.save_config();
                 Some(self.main_rows())
             }
@@ -604,6 +619,7 @@ impl Panel {
             history: self.history.enabled(),
             sharing: self.sharing.enabled(),
             meeting_autostart: self.meeting_autostart.load(Ordering::Relaxed),
+            cloud: self.cloud_enabled.load(Ordering::Relaxed),
         };
         if let Err(error) = config.save() {
             eprintln!("could not save preferences: {error}");

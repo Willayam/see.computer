@@ -96,6 +96,7 @@ fn main() {
     let sharing = sharing::Sharing::start(config.sharing);
     let meeting_autostart =
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(config.meeting_autostart));
+    let cloud_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(config.cloud));
     let (meetings, meetings_thread) =
         meeting::controller::spawn(pill_tx.clone(), meeting_autostart.clone());
     let updater = updater::Updater::new(tx.clone(), pill_tx.clone());
@@ -110,7 +111,7 @@ fn main() {
         session::Wiring {
             mic,
             engine: engine::Loader::Models(engine::Models::default_root()),
-            cloud: cloud::Cloud::off(),
+            cloud: cloud::Cloud::new(cloud_enabled.clone(), boost::Lexicon::default_path()),
             recorder: recorder::Recorder::screencapture(paths::documents()),
             paste: paste::Paste::system(ledger.clone(), readback),
             pill: pill_tx,
@@ -185,6 +186,7 @@ fn main() {
                     updater,
                     meetings: setup_meetings,
                     meeting_autostart,
+                    cloud_enabled,
                 },
             )?;
             setup::install(app.handle(), setup_trigger.clone(), setup_status, setup_tx);
