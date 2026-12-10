@@ -74,7 +74,7 @@ fn report(rx: Receiver<(u64, Report)>) -> Report {
 
 fn wait_for(stream: &Stream, condition: impl Fn(&Status) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !condition(&stream.status.lock().unwrap()) {
+    while !condition(&lock(&stream.status)) {
         assert!(Instant::now() < deadline);
         thread::sleep(POLL);
     }

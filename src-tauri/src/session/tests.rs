@@ -1020,8 +1020,10 @@ fn cloud_text_pastes_first_and_late_local_job_is_ignored() {
         if text == "Zulvek." && mic::Audio16k::from_wav(&root.join(path)).unwrap().seconds() > 0.5)
     );
     let trail = std::fs::read_to_string(trail_path).unwrap();
-    assert_eq!(trail.matches("\tCloud\t").count(), 1);
-    assert!(trail.contains("outcome=text open_ms=5 ready_ms=10 reply_ms=20"));
+    assert!(trail.contains(
+        "Transcribing\tCloud\tTranscribing\toutcome=text open_ms=5 ready_ms=10 reply_ms=20\n"
+    ));
+    assert!(trail.contains("Transcribing\tCloud\tPasting\n"));
     assert!(trail.contains("engine=cloud wait_ms="));
     assert!(!trail.contains("Zulvek"));
     assert!(!trail.contains("Drelvok"));

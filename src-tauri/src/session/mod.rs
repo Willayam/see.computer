@@ -389,11 +389,13 @@ impl Controller {
             {
                 report.outcome = cloud::Outcome::Missed(cloud::Miss::Empty);
             }
-            self.trail.note(
-                from,
-                message,
-                &format!("outcome={} {}", report.outcome.label(), report.timings()),
-            );
+            if !matches!(report.outcome, cloud::Outcome::Missed(cloud::Miss::Off)) {
+                self.trail.note(
+                    from,
+                    message,
+                    &format!("outcome={} {}", report.outcome.label(), report.timings()),
+                );
+            }
             if *utterance != self.utterance {
                 return;
             }
@@ -520,7 +522,8 @@ impl Controller {
             self.gesture.request_unlock();
         }
         let to = session_label(&self.session);
-        if message != "Cloud" {
+        // The report already left a note. Only its state change is news here.
+        if message != "Cloud" || from != to {
             self.trail.record(from, message, to);
         }
     }
@@ -1214,7 +1217,7 @@ impl Controller {
                         self.spawn_take_package(take, duration_ms, engine::Transcription::empty());
                     "Timeout"
                 }
-                _ => unreachable!(),
+                _ => "Timeout",
             };
             let to = session_label(&self.session);
             self.trail.record(from, message, to);

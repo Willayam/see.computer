@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use tungstenite::client::IntoClientRequest;
@@ -20,7 +20,9 @@ const ENDPOINT: &str = "wss://streaming.eu.assemblyai.com/v3/ws";
 const MODEL: &str = "assemblyai-stt-3-7-realtime-agent";
 const STARTUP: Duration = Duration::from_secs(3);
 const REPLY: Duration = Duration::from_secs(3);
-const POLL: Duration = Duration::from_millis(10);
+/// One unreachable address must not use up the whole startup window.
+const CONNECT: Duration = Duration::from_secs(1);
+const POLL: Duration = Duration::from_millis(5);
 const WRITE: Duration = Duration::from_millis(100);
 const MIN_FRAME: usize = RATE as usize / 50;
 const MAX_FRAME: usize = RATE as usize;
@@ -74,7 +76,7 @@ impl Cloud {
             reply: Some(reply),
         };
         if let Some(miss) = miss {
-            status.lock().unwrap().outcome = Some(Outcome::Missed(miss));
+            lock(&status).outcome = Some(Outcome::Missed(miss));
             return stream;
         }
 
@@ -85,40 +87,53 @@ impl Cloud {
         if std::thread::Builder::new()
             .name("see-cloud".into())
             .spawn(move || {
-                let outcome = cloud.run(started, &rx, &worker_status);
-                let mut status = worker_status.lock().unwrap();
-                if let Some(reply) = status.reply.take() {
-                    reply(status.report(outcome));
-                } else {
-                    status.outcome = Some(outcome);
+                crate::qos::apply(crate::qos::Class::Keystroke);
+                let (outcome, socket) = cloud.run(started, &rx, &worker_status);
+                {
+                    let mut status = lock(&worker_status);
+                    if let Some(reply) = status.reply.take() {
+                        reply(status.report(outcome));
+                    } else {
+                        status.outcome = Some(outcome);
+                    }
+                }
+                // The words are on their way before the session is torn down.
+                if let Some(mut socket) = socket {
+                    let _ = socket.send(Message::Text(r#"{"type":"Terminate"}"#.into()));
+                    let _ = socket.close(None);
                 }
             })
             .is_ok()
         {
             stream.tx = Some(tx);
         } else {
-            status.lock().unwrap().outcome = Some(Outcome::Missed(Miss::Connect));
+            lock(&status).outcome = Some(Outcome::Missed(Miss::Connect));
         }
         stream
     }
 
-    fn run(&self, started: Instant, rx: &Receiver<Command>, status: &Mutex<Status>) -> Outcome {
+    fn run(
+        &self,
+        started: Instant,
+        rx: &Receiver<Command>,
+        status: &Mutex<Status>,
+    ) -> (Outcome, Option<Socket>) {
         let deadline = started + STARTUP;
         let Some(key) = self.key.get_or_init(|| read_key(deadline)) else {
-            return Outcome::Missed(Miss::NoKey);
+            return (Outcome::Missed(Miss::NoKey), None);
         };
         let Some(mut socket) = self.connect(key, deadline, status) else {
-            return Outcome::Missed(Miss::Connect);
+            return (Outcome::Missed(Miss::Connect), None);
         };
-        status.lock().unwrap().open_ms = Some(ms(started.elapsed()));
-        let result = converse(&mut socket, started, rx, status);
-        let _ = socket.send(Message::Text(r#"{"type":"Terminate"}"#.into()));
-        let _ = socket.close(None);
-        match result {
-            Ok(raw) => Text::parse(Lexicon::load(self.vocabulary.clone()).rewrite(&raw))
+        lock(status).open_ms = Some(ms(started.elapsed()));
+        // Read during the hold, so no file access sits between the reply and the paste.
+        let lexicon = Lexicon::load(self.vocabulary.clone());
+        let outcome = match converse(&mut socket, started, rx, status) {
+            Ok(raw) => Text::parse(lexicon.rewrite(&raw))
                 .map_or(Outcome::Missed(Miss::Empty), Outcome::Text),
             Err(miss) => Outcome::Missed(miss),
-        }
+        };
+        (outcome, Some(socket))
     }
 
     fn connect(&self, key: &str, deadline: Instant, status: &Mutex<Status>) -> Option<Socket> {
@@ -133,31 +148,13 @@ impl Cloud {
         let mut authorization: tungstenite::http::HeaderValue = key.parse().ok()?;
         authorization.set_sensitive(true);
         request.headers_mut().insert("authorization", authorization);
-        let port = url.port_or_known_default()?;
-        let addresses = match url.host()? {
-            url::Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
-            url::Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-            url::Host::Domain(host) => {
-                // A system DNS lookup can exceed the take's startup deadline.
-                let output = process_output(
-                    Process::new("/usr/bin/dscacheutil").args(["-q", "host", "-a", "name", host]),
-                    deadline,
-                )?;
-                output
-                    .lines()
-                    .filter_map(|line| line.split_once(": "))
-                    .filter(|(field, _)| matches!(*field, "ip_address" | "ipv6_address"))
-                    .filter_map(|(_, ip)| ip.parse::<IpAddr>().ok())
-                    .map(|ip| SocketAddr::new(ip, port))
-                    .collect()
-            }
-        };
+        let addresses = url.socket_addrs(|| None).ok()?;
         for address in addresses {
-            if status.lock().unwrap().cancelled {
+            if lock(status).cancelled {
                 return None;
             }
             let remaining = deadline.checked_duration_since(Instant::now())?;
-            let Ok(tcp) = TcpStream::connect_timeout(&address, remaining) else {
+            let Ok(tcp) = TcpStream::connect_timeout(&address, remaining.min(CONNECT)) else {
                 continue;
             };
             tcp.set_nodelay(true).ok()?;
@@ -167,7 +164,7 @@ impl Cloud {
                 match handshake {
                     Ok((socket, _)) => break socket,
                     Err(HandshakeError::Interrupted(handshake_state))
-                        if Instant::now() < deadline && !status.lock().unwrap().cancelled =>
+                        if Instant::now() < deadline && !lock(status).cancelled =>
                     {
                         std::thread::sleep(POLL);
                         handshake = handshake_state.handshake();
@@ -178,7 +175,7 @@ impl Cloud {
             let tcp = match socket.get_mut() {
                 MaybeTlsStream::Plain(tcp) => tcp,
                 MaybeTlsStream::Rustls(tls) => &mut tls.sock,
-                _ => unreachable!(),
+                _ => return None,
             };
             tcp.set_read_timeout(Some(POLL)).ok()?;
             tcp.set_write_timeout(Some(WRITE)).ok()?;
@@ -276,7 +273,7 @@ impl Stream {
 
     pub fn feed(&self, audio: &Audio16k) {
         if let Some(tx) = &self.tx {
-            let mut status = self.status.lock().unwrap();
+            let mut status = lock(&self.status);
             if status.outcome.is_none() && !audio.samples().is_empty() {
                 status.pending += 1;
                 let _ = tx.send(Command::Audio(audio.clone()));
@@ -287,10 +284,12 @@ impl Stream {
     pub fn finish(mut self, tail: &Audio16k) {
         let finished = Instant::now();
         let reply = self.reply.take().unwrap();
-        let mut status = self.status.lock().unwrap();
+        let mut status = lock(&self.status);
         let outcome = if let Some(outcome) = status.outcome.take() {
             outcome
-        } else if status.ready_ms.is_some() && status.pending == 0 {
+        // One block can still be in the channel when the worker is only a
+        // poll behind. More than that means the session is catching up.
+        } else if status.ready_ms.is_some() && status.pending <= 1 {
             let _ = self
                 .tx
                 .as_ref()
@@ -309,7 +308,7 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         if self.reply.is_some() && self.tx.is_some() {
-            self.status.lock().unwrap().cancelled = true;
+            lock(&self.status).cancelled = true;
         }
     }
 }
@@ -365,6 +364,10 @@ impl Report {
     }
 }
 
+fn lock(status: &Mutex<Status>) -> MutexGuard<'_, Status> {
+    status.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn ms(duration: Duration) -> u64 {
     duration.as_millis() as u64
 }
@@ -404,7 +407,7 @@ fn converse(
     let mut turns = BTreeMap::new();
     let mut samples = Vec::new();
     loop {
-        if status.lock().unwrap().cancelled {
+        if lock(status).cancelled {
             return Err(Miss::Closed);
         }
         if !ready && started.elapsed() >= STARTUP {
@@ -420,7 +423,7 @@ fn converse(
                     if send_audio(socket, &mut samples, &audio, false).is_err() {
                         return Err(Miss::Closed);
                     }
-                    status.lock().unwrap().pending -= 1;
+                    lock(status).pending -= 1;
                     continue;
                 }
                 Ok(Command::Finish(tail, finished)) => {
@@ -460,7 +463,7 @@ fn converse(
                     return Err(Miss::Connect);
                 }
                 ready = true;
-                status.lock().unwrap().ready_ms = Some(ms(started.elapsed()));
+                lock(status).ready_ms = Some(ms(started.elapsed()));
             }
             Some(Event::Turn {
                 turn_order,
@@ -470,7 +473,7 @@ fn converse(
             }) => {
                 turns.insert(turn_order, transcript);
                 if let Some((finished, _)) = forced {
-                    status.lock().unwrap().reply_ms = Some(ms(finished.elapsed()));
+                    lock(status).reply_ms = Some(ms(finished.elapsed()));
                     let joined = turns
                         .values()
                         .map(|text| text.trim())
