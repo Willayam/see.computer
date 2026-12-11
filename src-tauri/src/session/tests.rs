@@ -107,6 +107,7 @@ fn test_controller_with_fixture(
         sharing: crate::sharing::Sharing::disabled(),
         mic: mic::Source::Replay(fixture(&dir, seconds, sample)),
         engine: engine::Loader::Canned("hello world".to_owned()),
+        cloud: cloud::Cloud::off(),
         recorder: Recorder::with_program(script, dir.clone()),
         paste: paste::Paste::dry(),
         pill: pill_tx,
@@ -935,4 +936,249 @@ fn the_model_arriving_is_announced_only_to_someone_who_waited_for_it() {
         pill.try_iter().last(),
         Some(PillEvent::Finish(Notice::Ready))
     );
+}
+
+fn race_dictation(controller: &mut Controller) -> (JobId, Instant) {
+    controller.step(Msg::MainPressed);
+    controller.step(Msg::MainReleased);
+    let Session::Transcribing {
+        job, since, race, ..
+    } = &mut controller.session
+    else {
+        panic!("expected transcription");
+    };
+    *race = Race::Both;
+    (*job, *since)
+}
+
+fn cloud_reply(utterance: u64, outcome: cloud::Outcome) -> Msg {
+    Msg::Cloud(
+        utterance,
+        cloud::Report {
+            outcome,
+            open_ms: Some(5),
+            ready_ms: Some(10),
+            reply_ms: Some(20),
+        },
+    )
+}
+
+fn local_words(job: JobId) -> Msg {
+    Msg::Engine(engine::Event::Done(
+        job,
+        Ok(engine::Transcription {
+            audio: None,
+            text: Text::parse("Drelvok."),
+            segments: Vec::new(),
+        }),
+    ))
+}
+
+#[test]
+fn cloud_text_pastes_first_and_late_local_job_is_ignored() {
+    let (mut controller, _, dir) = test_controller();
+    let root = dir.join("ledger");
+    let trail_path = dir.join("trail.tsv");
+    controller.trail = Trail(Some(std::fs::File::create(&trail_path).unwrap()));
+    controller.ledger = crate::ledger::Ledger::start_at(
+        root.clone(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        500,
+        Some(dir.join("vocabulary.md")),
+        None,
+    );
+    let (job, _) = race_dictation(&mut controller);
+    controller.step(cloud_reply(
+        controller.utterance,
+        cloud::Outcome::Text(Text::parse("Zulvek.").unwrap()),
+    ));
+    controller.step(local_words(job));
+    let Session::Pasting { turn, held, .. } = &controller.session else {
+        panic!("expected paste");
+    };
+    assert_eq!(held.text, "Zulvek.");
+    controller.step(Msg::Paste(
+        *turn,
+        paste::Outcome(Ok(paste::Landing::Pasted)),
+    ));
+    let (next_job, _) = race_dictation(&mut controller);
+    assert_ne!(job, next_job);
+    controller.step(local_words(job));
+    assert!(matches!(
+        controller.session,
+        Session::Transcribing {
+            race: Race::Both,
+            ..
+        }
+    ));
+    assert!(controller.late.is_empty());
+    controller.step(Msg::Cancel);
+    controller.ledger.flush();
+    let events = crate::ledger::read(&root);
+    assert!(
+        matches!(&events[..], [crate::ledger::Event::Dictated { text, audio: Some(path), .. }, ..]
+        if text == "Zulvek." && mic::Audio16k::from_wav(&root.join(path)).unwrap().seconds() > 0.5)
+    );
+    let trail = std::fs::read_to_string(trail_path).unwrap();
+    assert!(trail.contains(
+        "Transcribing\tCloud\tTranscribing\toutcome=text open_ms=5 ready_ms=10 reply_ms=20\n"
+    ));
+    assert!(trail.contains("Transcribing\tCloud\tPasting\n"));
+    assert!(trail.contains("engine=cloud wait_ms="));
+    assert!(!trail.contains("Zulvek"));
+    assert!(!trail.contains("Drelvok"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cloud_miss_and_stray_letter_let_local_paste_without_waiting() {
+    for outcome in [
+        cloud::Outcome::Missed(cloud::Miss::NotReady),
+        cloud::Outcome::Text(Text::parse("z").unwrap()),
+    ] {
+        let (mut controller, _, dir) = test_controller();
+        let (job, since) = race_dictation(&mut controller);
+        controller.step(cloud_reply(controller.utterance, outcome));
+        assert!(matches!(
+            controller.session,
+            Session::Transcribing {
+                race: Race::LocalOnly,
+                ..
+            }
+        ));
+        assert_eq!(controller.deadline(), Some(since + TRANSCRIBE_TIMEOUT));
+        controller.step(local_words(job));
+        assert!(
+            matches!(&controller.session, Session::Pasting { held, .. } if held.text == "Drelvok.")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn local_words_wait_for_cloud_text_miss_or_budget() {
+    for outcome in [
+        Some(cloud::Outcome::Text(Text::parse("Zulvek.").unwrap())),
+        Some(cloud::Outcome::Missed(cloud::Miss::Empty)),
+        None,
+    ] {
+        let (mut controller, _, dir) = test_controller();
+        let (job, since) = race_dictation(&mut controller);
+        controller.step(local_words(job));
+        assert!(matches!(
+            controller.session,
+            Session::Transcribing {
+                race: Race::Holding(_),
+                ..
+            }
+        ));
+        assert_eq!(controller.deadline(), Some(since + CLOUD_BUDGET));
+        let words = if matches!(outcome, Some(cloud::Outcome::Text(_))) {
+            "Zulvek."
+        } else {
+            "Drelvok."
+        };
+        if let Some(outcome) = outcome {
+            controller.step(cloud_reply(controller.utterance, outcome));
+        } else {
+            controller.step(Msg::Deadline(since + CLOUD_BUDGET));
+        }
+        assert!(matches!(&controller.session, Session::Pasting { held, .. } if held.text == words));
+        assert!(controller.late.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn local_words_at_budget_paste_without_waiting() {
+    let (mut controller, _, dir) = test_controller();
+    let (job, _) = race_dictation(&mut controller);
+    if let Session::Transcribing { since, .. } = &mut controller.session {
+        *since = Instant::now() - CLOUD_BUDGET;
+    }
+    controller.step(local_words(job));
+    assert!(
+        matches!(&controller.session, Session::Pasting { held, .. } if held.text == "Drelvok.")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn transcribe_timeout_still_saves_the_audio_with_or_without_cloud() {
+    for cloud_missed in [false, true] {
+        let (mut controller, pill, dir) = test_controller();
+        let (_, since) = race_dictation(&mut controller);
+        if cloud_missed {
+            controller.step(cloud_reply(
+                controller.utterance,
+                cloud::Outcome::Missed(cloud::Miss::Timeout),
+            ));
+        }
+        let deadline = since + TRANSCRIBE_TIMEOUT;
+        assert_eq!(controller.deadline(), Some(deadline));
+        controller.step(Msg::Deadline(deadline));
+        assert!(matches!(controller.session, Session::Idle));
+        assert!(pill
+            .try_iter()
+            .any(|event| event == PillEvent::Finish(Notice::Saved)));
+        assert_eq!(controller.saved.list().len(), 1);
+        assert_eq!(controller.late.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn stale_cloud_text_and_cancel_while_holding_do_not_paste() {
+    let (mut controller, pill, dir) = test_controller();
+    let (job, since) = race_dictation(&mut controller);
+    controller.step(cloud_reply(
+        controller.utterance.wrapping_sub(1),
+        cloud::Outcome::Text(Text::parse("Zulvek.").unwrap()),
+    ));
+    assert!(matches!(
+        controller.session,
+        Session::Transcribing {
+            race: Race::Both,
+            ..
+        }
+    ));
+    controller.step(local_words(job));
+    assert!(matches!(
+        controller.session,
+        Session::Transcribing {
+            race: Race::Holding(_),
+            ..
+        }
+    ));
+    controller.step(Msg::Cancel);
+    controller.step(cloud_reply(
+        controller.utterance,
+        cloud::Outcome::Text(Text::parse("Zulvek.").unwrap()),
+    ));
+    controller.step(Msg::Deadline(since + CLOUD_BUDGET));
+    assert!(matches!(controller.session, Session::Idle));
+    assert!(pill
+        .try_iter()
+        .any(|event| event == PillEvent::Finish(Notice::Cancelled)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cloud_off_does_not_hold_local_words_even_before_its_report() {
+    let (mut controller, _, dir) = test_controller();
+    controller.step(Msg::MainPressed);
+    controller.step(Msg::MainReleased);
+    let Session::Transcribing {
+        job,
+        race: Race::LocalOnly,
+        ..
+    } = controller.session
+    else {
+        panic!("expected local transcription");
+    };
+    controller.step(local_words(job));
+    assert!(
+        matches!(&controller.session, Session::Pasting { held, .. } if held.text == "Drelvok.")
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }

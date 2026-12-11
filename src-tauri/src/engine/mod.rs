@@ -302,12 +302,15 @@ enum Job {
     Transcribe(JobId, Instant, Audio16k),
 }
 
+/// The context terms the last finished job used, with the utterance they belong to.
+type ContextUsed = Arc<Mutex<Option<(u64, Vec<crate::context::Term>)>>>;
+
 pub struct Worker {
     jobs: Sender<Job>,
     active_preview: Arc<Mutex<Option<Arc<RunOptions>>>>,
     next: u64,
     utterance: u64,
-    context_used: std::sync::Arc<std::sync::Mutex<Vec<crate::context::Term>>>,
+    context_used: ContextUsed,
 }
 
 impl Worker {
@@ -323,7 +326,7 @@ impl Worker {
         let (jobs, rx) = std::sync::mpsc::channel();
         let active_preview = Arc::new(Mutex::new(None));
         let running = Arc::clone(&active_preview);
-        let context_used = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let context_used = Arc::new(Mutex::new(None));
         let used = context_used.clone();
         crate::qos::spawn("see-engine", crate::qos::Class::Engine, move || {
             let loaded: Result<Box<dyn Engine>, EngineError> = match loader {
@@ -384,7 +387,7 @@ impl Worker {
                         *used
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            engine.context_terms();
+                            Some((current, engine.context_terms()));
                         context = None;
                     }
                 }
@@ -396,9 +399,9 @@ impl Worker {
                         current = id;
                         utterance.reset();
                         engine.set_context(&[]);
-                        used.lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .clear();
+                        *used
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                         context = Some(receiver);
                     }
                     Job::Feed(audio) => utterance.feed(engine.as_mut(), &audio),
@@ -500,10 +503,14 @@ impl Worker {
     }
 
     pub fn context_used(&self) -> Vec<crate::context::Term> {
-        self.context_used
+        let used = self
+            .context_used
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match used.as_ref() {
+            Some((utterance, terms)) if *utterance == self.utterance => terms.clone(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn feed(&self, audio: Audio16k) {
@@ -612,6 +619,58 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn context_from_a_busy_previous_utterance_is_not_used_for_the_next() {
+        use std::sync::mpsc;
+
+        struct Paused {
+            started: mpsc::Sender<mpsc::Sender<()>>,
+            terms: Vec<crate::context::Term>,
+        }
+
+        impl Engine for Paused {
+            fn set_context(&mut self, terms: &[crate::context::Term]) {
+                self.terms = terms.to_vec();
+            }
+
+            fn context_terms(&self) -> Vec<crate::context::Term> {
+                self.terms.clone()
+            }
+
+            fn transcribe(&mut self, _: &Audio16k) -> Result<Transcription, EngineError> {
+                let (resume, paused) = mpsc::channel();
+                self.started.send(resume).unwrap();
+                paused.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(Transcription::empty())
+            }
+        }
+
+        let (started, paused) = mpsc::channel();
+        let loader = Loader::Fixture(Arc::new(move || {
+            Box::new(Paused {
+                started: started.clone(),
+                terms: Vec::new(),
+            })
+        }));
+        let (reply, _events) = mpsc::channel::<Event>();
+        let mut worker = Worker::spawn_with_previews(loader, reply, false);
+        let (terms, first) = mpsc::channel();
+        terms
+            .send(vec![crate::context::Term {
+                text: "Zulvek".into(),
+                source: "screen",
+            }])
+            .unwrap();
+        worker.begin_context(first);
+        worker.submit(Audio16k::silence(0.25)).unwrap();
+        let resume = paused.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(worker.context_used().len(), 1);
+        let (_terms, next) = mpsc::channel();
+        worker.begin_context(next);
+        assert!(worker.context_used().is_empty());
+        resume.send(()).unwrap();
     }
 
     #[test]

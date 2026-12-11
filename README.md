@@ -18,7 +18,7 @@ Three gestures. That is the whole interface.
 
 | Gesture | What happens |
 |---|---|
-| Hold **Globe** (Fn), speak, release | The spoken text is pasted at your cursor, in any app. Plain dictation stays local. |
+| Hold **Globe** (Fn), speak, release | The spoken text is pasted at your cursor, in any app. Plain dictation stays local by default. |
 | Double-tap **Globe** | Locks dictation open with nothing held. Tap Globe once to stop and paste. Esc cancels. |
 | Hold **Globe**, double-tap **Shift**, release both | Locks screen recording and narration. Tap Globe once to stop and paste. Esc cancels. |
 | Hold **Globe+Shift**, release to stop | Records the screen and microphone while held. On release, the recording is packaged into an agent-readable take folder. The paste contains the narration in quotes, a blank line, then a tail naming the captures and the path to `take.md`. Releasing before about 0.6 seconds discards the recording. |
@@ -31,11 +31,17 @@ If the keyboard listener is interrupted, the app finishes the current take and r
 
 Dictation runs NVIDIA Parakeet TDT 0.6b v3 (INT8, ONNX) on the CPU. On an M3 Max a six-second English sentence comes back in about 200 ms, the median of eight runs of `see-computer transcribe` on `fixtures/en.wav`. The model is 670 MB and downloads on first launch into `~/Library/Application Support/see.computer/models/`.
 
-Hesitation is dropped before anything is pasted. `um`, `uh` and `hm` go, along with the comma or full stop stuck to them, and the next word takes over the capital letter they were holding. Hedges like `like` and `actually` stay, because they are real words far more often than they are filler, and so does `er`, which is Swedish for "your". A dictation that was nothing but a hum pastes nothing at all.
+Parakeet drops hesitation before the text is pasted. `um`, `uh` and `hm` go, along with the comma or full stop stuck to them, and the next word takes over the capital letter they were holding. Hedges like `like` and `actually` stay, because they are real words far more often than they are filler, and so does `er`, which is Swedish for "your". A dictation that was nothing but a hum pastes nothing at all.
 
 Numbers are written the way you would read them, not the way they were said. Parakeet makes that choice on its own and gets it right about half the time, so `twenty percent` came back as words as often as `20%`. A grammar over the number words of English and Swedish runs after the filler pass. `two hundred and seventy nine` becomes `279`, `twenty-five thousand` becomes `25,000`, `Fable five point one` becomes `Fable 5.1`, `tjugo procent` becomes `20 %`, and `two million` stays `2 million`. The rule is the usual one. Ten and above are digits, and zero to nine stay words unless they carry a percent sign or a decimal point, so `one thing` and the Swedish article `en` are left alone. Digits already in the text pass through, and the stray space the model puts in `235 ,000` is closed.
 
 Recordings land in `~/Documents/see.computer/`, next to the dictation history. Each `<stamp>/` take contains `take.md`, `transcript.json`, screenshots under `shots/`, and numbered clips under `clips/`. A clip keeps its movie at `clips/001/clip.mov` and its JPEG frames under `clips/001/frames/`. The paste puts the narration in quotes, leaves a blank line, then names the screenshots and clips before the `take.md` path. A human or a web chatbox gets the words even where a local path is dead. An agent that can read files can open the exact frames where each thing was said without decoding the video. If packaging fails or times out, the pill says so and the movie stays in `~/Documents/see.computer/`, where the tray panel still lists it and copies its `file://` link. The tray panel lists recordings among the recent dictations by their narration, under a video glyph where a dictation carries a waveform, and picking one copies that same text. `see-computer clip <mov>` moves an existing recording into a new take folder and prints its `take.md` path.
+
+## Optional cloud transcription
+
+Pipe an AssemblyAI key into `see-computer cloud-key`, then turn on **Cloud transcription** in the Mac tray's **Settings**. The app streams microphone audio to AssemblyAI's EU endpoint while you dictate. Parakeet supplies the preview and pastes its own result when the cloud misses or the 300 ms wait budget ends. Dictations that finish with screenshots or clips use Parakeet for their narration. The cloud stream may already have sent audio by the time you add a capture.
+
+Use `see-computer cloud-key --clear` to remove the key from Keychain. Restart the app after changing or clearing a key it has already looked up.
 
 ## Optional sharing beta
 
@@ -121,8 +127,10 @@ Environment variables provide deterministic seams for local checks.
 - `SEE_COMPUTER_AUDIO_FILE=<wav>` replaces the microphone. Every dictation returns that file's audio.
 - `SEE_COMPUTER_STATE_LOG=<path>` overrides the default local trace at `~/Library/Application Support/see.computer/events.tsv`. It records trigger/Shift edges, listener recovery, and controller transitions as `<unix ms>\t<from>\t<message>\t<to>`. It contains no typed characters, audio, or transcripts. The log starts over at 1 MiB.
 - `SEE_COMPUTER_HISTORY_DIR=<directory>` writes dictation history directly to that directory without fallback or healing.
+- `SEE_COMPUTER_CLOUD_KEY` supplies the AssemblyAI key in place of Keychain.
+- `SEE_COMPUTER_CLOUD_URL` overrides the AssemblyAI WebSocket endpoint. A local fake server can use `ws://`.
 
-For a Mac dictation, compare the `TriggerUp`, transition to `Pasting`, and `PasteOk` timestamps to time key release through posting Cmd+V. The `EngineTiming` row breaks out time in the queue and in the decoder. With history enabled, `SEE_COMPUTER_READBACK_LOG=1` adds an `observed` row to the local `readback-log.tsv` when Accessibility finds matching words in the target field. Its last column counts milliseconds since Cmd+V. The first read runs after 250 ms. Test with an empty field or a new phrase to get an upper bound on insertion time.
+For a Mac dictation, compare the `TriggerUp`, transition to `Pasting`, and `PasteOk` timestamps to time key release through posting Cmd+V. The `EngineTiming` row breaks out time in the queue and in the decoder. The `Cloud` row reports the streaming result and timings. The `DictationPaste` row names the engine and records the time from release to paste start. With history enabled, `SEE_COMPUTER_READBACK_LOG=1` adds an `observed` row to the local `readback-log.tsv` when Accessibility finds matching words in the target field. Its last column counts milliseconds since Cmd+V. The first read runs after 250 ms. Test with an empty field or a new phrase to get an upper bound on insertion time.
 
 For a shared take, read the `timing` object in its private queue file under `~/Library/Application Support/see.computer/sharing/`. Times are Unix milliseconds. `started_ms` marks capture queueing. `first_playable_ms` marks service acceptance of a live manifest that lists an uploaded clip and its media. `published_ms` marks acceptance of the finished take. Subtract `last_error_ms` from the current time to find the age of the most recent upload failure. Older jobs can have unknown times.
 
@@ -131,6 +139,8 @@ For a shared take, read the `timing` object in its private queue file under `~/L
 `scripts/bench-footprint.sh` measures memory and latency. `scripts/bench-under-load.sh [runs] [hogs] [wav]` reports median inference time for a spoken WAV while `scripts/busy.swift` keeps the machine busy. It fails if any trial returns no words or timing. `scripts/bench-cold-recording.sh` evicts the memory-mapped model weights and measures the first recording afterwards.
 
 `see-computer transcribe --timed <wav> [block-phase-ms]` replays a spoken WAV at recording speed through the app’s worker. It prints the final words on standard output and one JSON timing record on standard error. The record includes model readiness, first preview, interrupted previews, queue wait, final inference and time from release to the CLI result. Vary the block phase from 0 through 199 to check whether release collided with a live preview. Set `SEE_COMPUTER_MODELS_DIR` and `SEE_COMPUTER_VOCABULARY` to use a disposable model cache and dictionary.
+
+`see-computer cloud-replay <wav> [--print]` sends a 16 kHz mono PCM16 WAV through the cloud client at recording speed. It reports the outcome, connection and reply timings, and word count. Add `--print` to print the text.
 
 ```sh
 cd src-tauri && cargo test

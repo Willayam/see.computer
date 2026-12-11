@@ -12,6 +12,8 @@ pub struct Config {
     pub sharing: bool,
     #[serde(default)]
     pub meeting_autostart: bool,
+    #[serde(default)]
+    pub cloud: bool,
 }
 
 fn history_default() -> bool {
@@ -25,6 +27,7 @@ impl Default for Config {
             history: true,
             sharing: false,
             meeting_autostart: false,
+            cloud: false,
         }
     }
 }
@@ -58,5 +61,7 @@ mod tests {
         assert!(config.history);
         assert!(!config.sharing);
         assert!(!config.meeting_autostart);
+        assert!(!config.cloud);
+        assert!(!Config::default().cloud);
     }
 }

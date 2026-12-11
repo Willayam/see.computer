@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::cloud;
 use crate::engine::{EngineError, Transcription};
 
 pub enum Cmd {
@@ -12,6 +13,13 @@ pub enum Cmd {
     TranscribeLive(PathBuf),
     TranscribePreview(PathBuf),
     TranscribeTimed(PathBuf, String),
+    CloudKey {
+        clear: bool,
+    },
+    CloudReplay {
+        path: PathBuf,
+        print: bool,
+    },
     Clip(PathBuf),
     Ocr(Vec<PathBuf>),
     Snapshot,
@@ -43,6 +51,26 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Option<Cmd> {
         .or(Some(Cmd::Usage(
             "transcribe [--live|--preview] <wav> or transcribe --timed <wav> [block-phase-ms]",
         ))),
+        Some("cloud-key") => Some(match (args.next().as_deref(), args.next()) {
+            (None, _) => Cmd::CloudKey { clear: false },
+            (Some("--clear"), None) => Cmd::CloudKey { clear: true },
+            _ => Cmd::Usage("cloud-key [--clear]"),
+        }),
+        Some("cloud-replay") => {
+            let path = args.next().filter(|path| !path.starts_with("--"));
+            let flag = args.next();
+            Some(match (path, flag.as_deref(), args.next()) {
+                (Some(path), None, None) => Cmd::CloudReplay {
+                    path: path.into(),
+                    print: false,
+                },
+                (Some(path), Some("--print"), None) => Cmd::CloudReplay {
+                    path: path.into(),
+                    print: true,
+                },
+                _ => Cmd::Usage("cloud-replay <wav> [--print]"),
+            })
+        }
         Some("ocr") => {
             let paths: Vec<_> = args.map(PathBuf::from).collect();
             (!paths.is_empty()).then_some(Cmd::Ocr(paths))
@@ -93,6 +121,35 @@ fn incomplete_transcription_commands_return_usage_instead_of_starting_the_app() 
     }
 }
 
+#[test]
+fn cloud_commands_recognize_flags_and_return_usage_for_invalid_arguments() {
+    let command = |args: &[&str]| parse(args.iter().map(|arg| arg.to_string()));
+    assert!(matches!(
+        command(&["cloud-key"]),
+        Some(Cmd::CloudKey { clear: false })
+    ));
+    assert!(matches!(
+        command(&["cloud-key", "--clear"]),
+        Some(Cmd::CloudKey { clear: true })
+    ));
+    assert!(matches!(
+        command(&["cloud-replay", "fixture.wav"]),
+        Some(Cmd::CloudReplay { print: false, .. })
+    ));
+    assert!(matches!(
+        command(&["cloud-replay", "fixture.wav", "--print"]),
+        Some(Cmd::CloudReplay { print: true, .. })
+    ));
+    for args in [
+        &["cloud-key", "--clear", "extra"][..],
+        &["cloud-replay"],
+        &["cloud-replay", "--print"],
+        &["cloud-replay", "fixture.wav", "--unknown"],
+    ] {
+        assert!(matches!(command(args), Some(Cmd::Usage(_))));
+    }
+}
+
 pub fn run(cmd: Cmd) -> i32 {
     match cmd {
         Cmd::Usage(usage) => {
@@ -112,6 +169,8 @@ pub fn run(cmd: Cmd) -> i32 {
                 1
             }
         },
+        Cmd::CloudKey { clear } => cloud_key(clear),
+        Cmd::CloudReplay { path, print } => cloud_replay(path, print),
         Cmd::Ocr(paths) => ocr(paths),
         Cmd::Snapshot => snapshot(),
         Cmd::Clip(path) => clip(path),
@@ -133,6 +192,135 @@ pub fn run(cmd: Cmd) -> i32 {
             }
         },
         Cmd::Tap(seconds, path, bundle) => tap(seconds, path, bundle),
+    }
+}
+
+fn cloud_key(clear: bool) -> i32 {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut security = Command::new("/usr/bin/security");
+    security.stdout(Stdio::null()).stderr(Stdio::null());
+    let saved = if clear {
+        security
+            .args([
+                "delete-generic-password",
+                "-s",
+                cloud::SERVICE,
+                "-a",
+                cloud::ACCOUNT,
+            ])
+            .status()
+            .is_ok_and(|status| status.success() || status.code() == Some(44))
+    } else {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_err() {
+            eprintln!("Could not read the cloud key.");
+            return 1;
+        }
+        let key = line.trim_end_matches(['\r', '\n']);
+        if key.is_empty() || key.len() > 1024 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+            eprintln!("Expected a cloud key on standard input.");
+            return 2;
+        }
+        // security -i takes the command on stdin. Hex keeps the key out of its argument parser's quoting rules.
+        let mut command = format!(
+            "add-generic-password -U -s {} -a {} -X ",
+            cloud::SERVICE,
+            cloud::ACCOUNT
+        );
+        for byte in key.bytes() {
+            write!(command, "{byte:02x}").unwrap();
+        }
+        command.push('\n');
+        match security.arg("-i").stdin(Stdio::piped()).spawn() {
+            Ok(mut child) => {
+                let sent = child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(command.as_bytes())
+                    .is_ok();
+                let status = child.wait();
+                sent && status.is_ok_and(|status| status.success())
+            }
+            Err(_) => false,
+        }
+    };
+    if saved {
+        0
+    } else {
+        eprintln!("Could not update the cloud key in Keychain.");
+        1
+    }
+}
+
+fn cloud_replay(path: PathBuf, print: bool) -> i32 {
+    use crate::mic::{Audio16k, RATE};
+    use std::sync::{atomic::AtomicBool, mpsc, Arc};
+
+    let samples = hound::WavReader::open(path).and_then(|mut wav| {
+        let spec = wav.spec();
+        if spec.sample_rate != RATE
+            || spec.channels != 1
+            || spec.bits_per_sample != 16
+            || spec.sample_format != hound::SampleFormat::Int
+        {
+            return Err(hound::Error::FormatError("expected 16 kHz mono PCM16"));
+        }
+        wav.samples::<i16>()
+            .map(|sample| sample.map(|sample| f32::from(sample) / 32768.0))
+            .collect::<Result<Vec<_>, _>>()
+    });
+    let samples = match samples {
+        Ok(samples) if !samples.is_empty() => samples,
+        _ => {
+            eprintln!("Expected a non-empty 16 kHz mono PCM16 WAV file.");
+            return 2;
+        }
+    };
+    let cloud = cloud::Cloud::new(
+        Arc::new(AtomicBool::new(true)),
+        crate::boost::Lexicon::default_path(),
+    );
+    let (tx, rx) = mpsc::channel::<(u64, cloud::Report)>();
+    let started = Instant::now();
+    let stream = cloud.begin(0, tx);
+    let mut blocks = samples.chunks(RATE as usize / 5).peekable();
+    let mut frames = 0;
+    while let Some(block) = blocks.next() {
+        frames += block.len();
+        let due = started + Duration::from_secs_f64(frames as f64 / f64::from(RATE));
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        let audio = Audio16k::from_samples(block.to_vec());
+        if blocks.peek().is_none() {
+            stream.finish(&audio);
+            break;
+        }
+        stream.feed(&audio);
+    }
+    let Ok((_, report)) = rx.recv() else {
+        eprintln!("Cloud streaming worker stopped.");
+        return 1;
+    };
+    let text = match &report.outcome {
+        cloud::Outcome::Text(text) => Some(text.as_str()),
+        cloud::Outcome::Missed(_) => None,
+    };
+    let words = text.map_or(0, |text| text.split_whitespace().count());
+    println!(
+        "outcome={} {} words={words}",
+        report.outcome.label(),
+        report.timings()
+    );
+    if let Some(text) = text {
+        if print {
+            println!("{text}");
+        }
+        0
+    } else {
+        2
     }
 }
 
