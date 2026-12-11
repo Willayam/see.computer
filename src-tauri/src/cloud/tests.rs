@@ -4,6 +4,8 @@ use std::thread::{self, JoinHandle};
 
 type Server = WebSocket<TcpStream>;
 
+// tungstenite's handshake callback fixes the closure's error type.
+#[allow(clippy::result_large_err)]
 fn server(run: impl FnOnce(Server) + Send + 'static) -> (Cloud, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let cloud = Cloud {

@@ -302,12 +302,15 @@ enum Job {
     Transcribe(JobId, Instant, Audio16k),
 }
 
+/// The context terms the last finished job used, with the utterance they belong to.
+type ContextUsed = Arc<Mutex<Option<(u64, Vec<crate::context::Term>)>>>;
+
 pub struct Worker {
     jobs: Sender<Job>,
     active_preview: Arc<Mutex<Option<Arc<RunOptions>>>>,
     next: u64,
     utterance: u64,
-    context_used: Arc<Mutex<Option<(u64, Vec<crate::context::Term>)>>>,
+    context_used: ContextUsed,
 }
 
 impl Worker {
