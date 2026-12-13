@@ -600,7 +600,10 @@ enum Signals {
 
     /// Call on the main thread. The handler runs on the main thread.
     static func observe(_ signal: Signal, _ handler: @escaping () -> Void) {
-        handlers[signal.name as String] = handler
+        // The keyboard observes again each time it shows. A second registration would call
+        // the handler twice for every signal.
+        let isObserved = handlers.updateValue(handler, forKey: signal.name as String) != nil
+        guard !isObserved else { return }
         CFNotificationCenterAddObserver(
             center, nil,
             { _, _, name, _, _ in
