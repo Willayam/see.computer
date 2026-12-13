@@ -40,6 +40,7 @@ enum DraftChecks {
         aLongDraftAfterTheKeyboardComesBack()
         aHandoffComesBackUnderANewIdentifier()
         refusals()
+        aLongTakeTheHostShowsOnlyTheEndOf()
         try everyWaitingTakeIsKept()
         try theLedgerSettlesEachTakeOnce()
         try aSilentOrFailedInsertKeepsAllTheWords()
@@ -347,8 +348,28 @@ enum DraftChecks {
         precondition(reply(text, before: "Existing text.", now: "Existing text.", nowAfter: "Hi, this is") == .uncertain)
         precondition(reply(" Thanks.", before: "Agenda. Thanks.", now: "Agenda. Thanks.") == .uncertain)
         precondition(reply(" Thanks.", before: "Agenda. Thanks.", now: "Agenda. Thanks. Thanks.") == .placed)
-        precondition(reply(" First part is missing. Only the final sentence.", before: "Agenda.", now: "Only the final sentence.") == .uncertain)
         precondition(reply(" A sentence ending in OK.", before: "Agenda. OK.", now: "OK.") == .uncertain)
+    }
+
+    /// A host reports the sentence or two before the caret. After a long take that is the take's
+    /// own end, which the field did not show before, so the take went in. On the phone 18 of 26
+    /// takes ended as unconfirmed this way: 79 characters reported of 165, 219 of 969.
+    static func aLongTakeTheHostShowsOnlyTheEndOf() {
+        func reply(_ sent: String, before: String?, now: String?, hasText: Bool = true) -> HostContext.Reply {
+            HostContext.reply(to: sent, before: before, after: nil, now: now, nowAfter: nil, hasText: hasText)
+        }
+        let first = "The first sentence of a long take is out of the host's sight by the time it ends."
+        let last = "Only this last sentence is reported back, and the take is known by it."
+        let take = first + " " + last
+        let held = "Something the field already held before the tap."
+        precondition(reply(take, before: nil, now: last) == .placed, "An empty field that now ends in the take took it")
+        precondition(reply(" " + take, before: held, now: last) == .placed)
+        precondition(reply(" " + last, before: held, now: last) == .placed, "The report starts at the sentence, without the space before it")
+        precondition(reply(" " + take, before: "held before the tap.", now: held + " " + take) == .placed, "The host can report more than it did before")
+        precondition(reply(" " + take, before: held, now: held) == .refused)
+        precondition(reply(" " + last, before: held + " " + last, now: last) == .uncertain, "Words the field already ended in say nothing")
+        precondition(reply(take, before: nil, now: "Some other sentence.") == .uncertain)
+        precondition(reply(take, before: nil, now: last, hasText: false) == .uncertain)
     }
 
     /// One finished take used to replace the one before it, even while that one still waited for its field.
