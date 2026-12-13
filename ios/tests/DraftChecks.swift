@@ -43,6 +43,7 @@ enum DraftChecks {
         aLongTakeTheHostShowsOnlyTheEndOf()
         anOfferSaysWhichTakeItHolds()
         aFieldThatLostTheLiveWords()
+        try aTakeThatEndsWhileItsWordsAreOut()
         try everyWaitingTakeIsKept()
         try theLedgerSettlesEachTakeOnce()
         try aSilentOrFailedInsertKeepsAllTheWords()
@@ -418,6 +419,29 @@ enum DraftChecks {
         precondition(ledger.offer(for: take, in: other)?.action == .copy, "A field that reads differently may hold some of the words")
         precondition(ledger.reserveInsert(start.id, in: other, save: { _ in true }))
         precondition(ledger.offer(for: take, in: other, atStart: true)?.action == .copy, "A host says nothing about a plain insert")
+    }
+
+    /// The keyboard comes back to the field, deletes the live words to mark them again, and the user
+    /// presses Done before it has. The take used to end as an offer over an emptied field.
+    static func aTakeThatEndsWhileItsWordsAreOut() throws {
+        let start = tap(at: target(nil, after: nil, hasText: false))
+        let draft = Draft(start: start, before: nil, spacing: "", words: "Every word of the take so far")
+        let back = target(nil, after: nil, field: other, hasText: false)
+        var ledger = Ledger()
+        ledger.update(start.id) { $0.field = other }
+        precondition(!ledger.typesWhole(start, at: back, before: nil), "A field under a new identifier is not the take's by itself")
+        ledger.update(start.id) { $0.erased = draft }
+        ledger = try reopened(ledger)
+        precondition(ledger.typesWhole(start, at: back, before: nil), "The field the words were taken back from takes the take")
+        precondition(!ledger.typesWhole(start, at: target(draft.text, after: nil, field: other), before: draft.text),
+                     "Words the host did not delete would be typed twice")
+        precondition(!ledger.typesWhole(start, at: target(nil, after: nil, selected: "chosen", field: other, hasText: true), before: nil))
+        precondition(!ledger.typesWhole(start, at: target(nil, after: nil, field: UUID(), hasText: false), before: nil))
+        ledger.update(start.id) {
+            $0.draft = draft
+            $0.erased = nil
+        }
+        precondition(!ledger.typesWhole(start, at: back, before: nil), "Words back in the field go through the draft")
     }
 
     /// One finished take used to replace the one before it, even while that one still waited for its field.

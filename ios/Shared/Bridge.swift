@@ -349,6 +349,8 @@ struct Ledger: Codable, Equatable {
         var standing: Standing?
         /// The identifier of the field the take was typed into, kept once the draft is gone.
         var field: UUID?
+        /// The words the keyboard deleted from `field` to mark them again, until it has.
+        var erased: Draft?
 
         /// The identifier the take's field has now, where the keyboard has put words or
         /// seen an edit there since the tap.
@@ -404,6 +406,15 @@ struct Ledger: Codable, Equatable {
     /// draft can then only be that draft.
     func isFree(_ field: UUID, for id: UUID) -> Bool {
         !entries.contains { $0.id != id && $0.home == field }
+    }
+
+    /// Whether a take with no words in the field is typed at the caret: where it started, or
+    /// in the field the keyboard took its words back from, once they are gone from there.
+    func typesWhole(_ start: DictationStart, at current: DictationTarget, before: String?) -> Bool {
+        if start.target.matches(current) { return true }
+        guard let entry = self[start.id], let erased = entry.erased, entry.draft == nil, entry.edit == nil,
+              entry.field == current.field, current.selected == nil else { return false }
+        return !erased.canErase(before: before)
     }
 
     func resultAfterRestart(_ take: Take, at field: DictationTarget, before: String?) -> Standing {

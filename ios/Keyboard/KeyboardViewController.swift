@@ -551,6 +551,7 @@ final class KeyboardViewController: UIInputViewController {
         takeField = current.field
         ledger.update(start.id) {
             $0.draft = draft
+            $0.erased = nil
             $0.field = current.field
         }
         guard saveLedger(ledger) else { return false }
@@ -582,6 +583,7 @@ final class KeyboardViewController: UIInputViewController {
         // Saved after the deletes: a draft left in the ledger is offered, never typed twice.
         ledger.update(start.id) {
             $0.draft = nil
+            $0.erased = draft
             $0.field = current.field
         }
         saveLedger(ledger)
@@ -595,6 +597,7 @@ final class KeyboardViewController: UIInputViewController {
         let settled = DispatchWorkItem { [weak self] in
             self?.eraseSettling = nil
             self?.showWords()
+            self?.settleField()
         }
         eraseSettling = settled
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: settled)
@@ -664,7 +667,9 @@ final class KeyboardViewController: UIInputViewController {
     /// Each finished take goes into its own field once. One the keyboard cannot place
     /// for sure stays with the user as an offer, and none is typed a second time.
     private func deliverFinishedTakes() {
-        guard isActive, state.phase != .recording, state.phase != .transcribing, placing == nil else { return }
+        // A take that finishes while the host still answers the erase waits for the field to read true.
+        guard isActive, state.phase != .recording, state.phase != .transcribing, placing == nil,
+            eraseSettling == nil else { return }
         guard let saved = readLedger() else { return }
         guard let current = currentTarget else {
             // iOS has not attached the field yet, and a take that waits should not have to
@@ -833,7 +838,8 @@ final class KeyboardViewController: UIInputViewController {
             } else {
                 rest = take.text
             }
-            guard edit.map({ $0.target(for: start, at: current) != nil }) ?? start.target.matches(current)
+            guard edit.map({ $0.target(for: start, at: current) != nil })
+                ?? ledger.typesWhole(start, at: current, before: before)
             else { return offer("target") }
             if !rest.isEmpty {
                 _ = send("plain") { proxy.insertText(spaced(rest, replacingSelection: current.selected != nil)) }
