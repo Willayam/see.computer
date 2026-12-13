@@ -173,6 +173,23 @@ sent_midtake() {
     focus plain "clear=1&"; begin && words plain && sleep 1.5 && tell "clear=1" 1 && await transcript_delivered 20 && sleep 2; events
     verdict sent_midtake "$(text plain)" "" sent_seen
 }
+# Send as the host commits the final mark, before it reports the field back.
+sent_after_final() {
+    focus plain "clear=1&sendOnUnmark=1&"
+    host_mark=0
+    if [ -f "$fields/history.tsv" ]; then host_mark=$(wc -l < "$fields/history.tsv"); fi
+    begin && words plain && sleep 2 && finish || return 1
+    sent=$(tail -n +$((host_mark + 1)) "$fields/history.tsv" | grep 'plain send-final' || true)
+    printf '   %s\n' "$sent"
+    since | awk -F'\t' '$3 ~ /^(inserted|placed|unconfirmed|mark_refused|sent_after_final)$/ { print "   " $0 }'
+    if [ -n "$sent" ] && [ -z "$(text plain)" ] && saw sent_after_final &&
+        ! since | awk -F'\t' '$3 == "inserted" && $4 ~ /(^| )how=plain_after_refusal( |$)/ { found=1 } END { exit !found }'; then
+        echo "PASS sent_after_final: field []"
+    else
+        echo "FAIL sent_after_final: field [$(text plain)], expected an empty field and sent_after_final without a plain retry"
+        return 1
+    fi
+}
 # The user closes the keyboard mid-take and then sends the message, which the keyboard cannot see.
 # The take stays on offer, and later scenarios say the same words, so it is dropped after.
 closed_sent() {
@@ -273,6 +290,35 @@ copy_twice() {
         return 1
     fi
 }
+# Typing sets aside take A. A longer take B should still get its own copy action.
+typed_then_offered() {
+    focus noop "clear=1&"
+    begin && sleep 2.5 && finish && saw transcript_delivered || return 1
+    take_a=$(newest_take)
+    host_mark=$(wc -l < "$fields/history.tsv")
+    tap "$letter" || return 1
+    typed=$(tail -n +$((host_mark + 1)) "$fields/history.tsv" | grep 'noop insert-ignored(1)' || true)
+    printf '   %s\n' "$typed"
+    begin && sleep 6 && finish && saw transcript_delivered || return 1
+    take_b=$(newest_take)
+    since | awk -F'\t' '$3 ~ /^(transcript_delivered|mark_refused|unconfirmed)$/ { print "   " $0 }'
+    chars=$(python3 -c 'import sys; print(len(sys.argv[1]))' "$take_b")
+    note; tap "$strip" || return 1
+    await dictation_copied 5 || true
+    copies=$(since | awk -F'\t' '$3 == "dictation_copied" { print $4 }')
+    printf '   dictation_copied: %s\n' "${copies:-none}"
+    if [ -n "$typed" ] && [ -n "$take_a" ] && [ -n "$take_b" ] && [ "$take_a" != "$take_b" ] &&
+        printf '%s\n' "$copies" | awk -v chars="$chars" '
+            NF { n++ }
+            $0 ~ ("(^| )chars=" chars "( |$)") && /(^| )newest=yes( |$)/ { matched++ }
+            END { exit !(n == 1 && matched == 1) }' &&
+        [ "$(xcrun simctl pbpaste "$udid")" = "$take_b" ]; then
+        echo "PASS typed_then_offered: copied take B ($chars chars)"
+    else
+        echo "FAIL typed_then_offered: expected one copy of take B ($chars chars)"
+        return 1
+    fi
+}
 closed_dropped() {
     focus plain "clear=1&drops=1&"
     begin && words plain && tell "blur=1" 5 && await transcript_delivered 20 || return 1
@@ -356,7 +402,7 @@ reopened() {
     note; shown=$(grep -c keyboard_shown "$log"); tell "clear=1&set=plain&text=$1&focus=plain" 0.5; showing; sleep 5; events
 }
 
-all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits switched_empty restarted legacy unanswered long_tail copy_twice closed_dropped"
+all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits switched_empty restarted legacy unanswered long_tail copy_twice closed_dropped sent_after_final typed_then_offered"
 case "${1:-}" in
     setup) udid="${2:?Pass the simulator UDID}"; setup ;;
     scenarios) echo "$all" | tr ' ' '\n' ;;

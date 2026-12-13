@@ -18,6 +18,7 @@ class Field: UITextView {
 
     var markedLength: Int { markedTextRange.flatMap { text(in: $0) }?.count ?? 0 }
     var commitFirstCharacters: Int? { didSet { prefixCommitted = false } }
+    var sendsOnUnmark = false
     private var prefixCommitted = false
 
     func note(_ call: String) {
@@ -46,6 +47,11 @@ class Field: UITextView {
 
     override func unmarkText() {
         note("unmark")
+        if sendsOnUnmark, markedLength > 0 {
+            sendsOnUnmark = false
+            note("send-final")
+            text = ""
+        }
         super.unmarkText()
     }
 
@@ -179,6 +185,7 @@ final class Host: UIViewController, UITextViewDelegate {
             fields.forEach { $0.view.text = "" }
             single.text = ""
             field("plain")?.commitFirstCharacters = query["partial"].flatMap(Int.init)
+            field("plain")?.sendsOnUnmark = query["sendOnUnmark"] != nil
             commitsOnLeaving = query["commits"] != nil
             dropsOnBlur = query["drops"] != nil
         }
