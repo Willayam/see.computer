@@ -50,6 +50,8 @@ final class KeyboardViewController: UIInputViewController {
     private var offers: [Ledger.Offer] = []
     /// Typing puts the offer aside until the keyboard next comes up, so the suggestions return.
     private var offerSetAside = false
+    /// The row says Copied until then and takes no tap, so a second tap cannot copy the take before.
+    private var copiedUntil = Date.distantPast
     /// Fields that a finished take is still waiting to be typed into.
     private var waitingFields: Set<UUID> = []
     /// A finished take left words in a field whose identifier has changed since. Any
@@ -101,6 +103,7 @@ final class KeyboardViewController: UIInputViewController {
     private static let eraseAnswers: TimeInterval = 0.3
     /// How long a host has to stay quiet after answering an erase before the new mark goes in.
     private static let eraseQuiet: TimeInterval = 0.15
+    private static let copiedShows: TimeInterval = 1.6
 
     private struct Placing {
         let take: Take
@@ -687,7 +690,7 @@ final class KeyboardViewController: UIInputViewController {
                 delivery = .verifyTarget
             }
             if delivery == .historyOnly {
-                if let copy = ledger.offer(for: take, in: current.field, at: now) { offers.append(copy) }
+                if let copy = self.offer(for: take, at: current, in: ledger, now: now) { offers.append(copy) }
                 else { ledger.remove(start.id) }
                 continue
             }
@@ -702,7 +705,7 @@ final class KeyboardViewController: UIInputViewController {
                 settle(start.id, as: result, in: &ledger)
             }
             if placing != nil { break }
-            if let offer = ledger.offer(for: take, in: current.field, at: now) {
+            if let offer = self.offer(for: take, at: current, in: ledger, now: now) {
                 offers.append(offer)
             } else if ledger[start.id]?.standing == .offered {
                 settle(start.id, as: .placed, in: &ledger)
@@ -934,18 +937,27 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: A take the user inserts by hand
 
+    /// What the keyboard can offer for a take in the field it is showing.
+    private func offer(for take: Take, at current: DictationTarget, in ledger: Ledger, now: Date = Date()) -> Ledger.Offer? {
+        guard let start = take.start else { return nil }
+        // A host can drop the live words when the keyboard closes. The field then reads as it
+        // did at the tap, and the whole take can go in.
+        let atStart = start.target.matchesSpot(current) && ledger.isFree(current.field, for: start.id)
+        return ledger.offer(for: take, in: current.field, at: now, atStart: atStart, earlier: start.id != state.latestStart)
+    }
+
+    /// The newest take first, because that is the one the user has just dictated.
     private var shownOffer: Ledger.Offer? {
-        guard !offerSetAside, state.phase != .recording, state.phase != .transcribing,
-            SeeDocumentIdentifier(textDocumentProxy) != nil else { return nil }
         let now = Date()
-        let fresh = offers.filter { now.timeIntervalSince($0.take.finished) < Bridge.returnWindow }
-        return fresh.first { $0.action == .insert } ?? fresh.last
+        guard !offerSetAside, now >= copiedUntil, state.phase != .recording, state.phase != .transcribing,
+            SeeDocumentIdentifier(textDocumentProxy) != nil else { return nil }
+        return offers.last { now.timeIntervalSince($0.take.finished) < Bridge.returnWindow }
     }
 
     @objc private func offerTapped() {
         guard isActive, let shown = shownOffer, let id = shown.take.start?.id,
             let current = currentTarget, var ledger = readLedger(),
-            let offer = ledger.offer(for: shown.take, in: current.field), offer.action == shown.action
+            let offer = self.offer(for: shown.take, at: current, in: ledger), offer.action == shown.action
         else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if offer.action == .copy {
@@ -953,10 +965,17 @@ final class KeyboardViewController: UIInputViewController {
             settle(id, as: .copied, in: &ledger)
             saveLedger(ledger)
             UIAccessibility.post(notification: .announcement, argument: "Dictation copied")
-            Diagnostics.log("dictation_copied", ["chars": offer.words.count])
+            Diagnostics.log("dictation_copied", [
+                "chars": offer.words.count, "age_s": Date().timeIntervalSince(offer.take.finished),
+                "newest": id == state.latestStart,
+            ])
+            copiedUntil = Date().addingTimeInterval(Self.copiedShows)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.copiedShows + 0.05) { [weak self] in self?.render() }
             return settleField()
         }
-        guard ledger.reserveInsert(id, in: current.field, from: .offered, save: saveLedger) else { return }
+        // A take still waiting for the field its live words were in has no standing yet.
+        let standing = ledger[id]?.standing
+        guard ledger.reserveInsert(id, in: current.field, from: standing, save: saveLedger) else { return }
         forgetTypingPosition()
         logEdit("offer") {
             textDocumentProxy.insertText(spaced(offer.words, replacingSelection: current.selected != nil))
@@ -1338,8 +1357,9 @@ final class KeyboardViewController: UIInputViewController {
         let talking = phase == .recording || phase == .transcribing
         // An answer to the last tap comes first. Words waiting to be inserted come before a standing problem.
         let reply = hasFullAccess ? (askedBeforeModel ? modelNote : nil) ?? note : "Allow Full Access"
+        let copied = !talking && reply == nil && Date() < copiedUntil
         let offered = talking || reply != nil ? nil : shownOffer
-        let message = reply ?? state.problem
+        let message = reply ?? (copied ? "Copied" : state.problem)
         bar.show(phase)
         let preview = !wordsInField && !liveWords.isEmpty
         let elapsed = max(0, Int(Date().timeIntervalSince(state.since ?? Date())))
@@ -1349,13 +1369,14 @@ final class KeyboardViewController: UIInputViewController {
             status.text = offered?.label ?? message
         }
         status.font = preview || !talking ? .systemFont(ofSize: 15) : .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
-        status.textColor = offered == nil ? .secondaryLabel : .label
+        status.textColor = offered == nil && !copied ? .secondaryLabel : .label
         // Live words show their newest end. Words to insert show how they begin.
         status.lineBreakMode = offered == nil ? .byTruncatingHead : .byTruncatingTail
-        offerIcon.isHidden = offered == nil
+        offerIcon.isHidden = offered == nil && !copied
+        if copied { offerIcon.image = UIImage(systemName: "checkmark") }
         if let offered {
             offerIcon.image = UIImage(systemName: offered.action == .copy ? "doc.on.doc" : "text.insert")
-            offerButton.accessibilityLabel = offered.action == .copy ? "Copy dictation" : "Insert dictation"
+            offerButton.accessibilityLabel = offered.label
         }
         offerButton.isHidden = offered == nil
         statusRow.isHidden = !talking && message == nil && offered == nil

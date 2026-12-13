@@ -41,6 +41,8 @@ enum DraftChecks {
         aHandoffComesBackUnderANewIdentifier()
         refusals()
         aLongTakeTheHostShowsOnlyTheEndOf()
+        anOfferSaysWhichTakeItHolds()
+        aFieldThatLostTheLiveWords()
         try everyWaitingTakeIsKept()
         try theLedgerSettlesEachTakeOnce()
         try aSilentOrFailedInsertKeepsAllTheWords()
@@ -370,6 +372,52 @@ enum DraftChecks {
         precondition(reply(" " + last, before: held + " " + last, now: last) == .uncertain, "Words the field already ended in say nothing")
         precondition(reply(take, before: nil, now: "Some other sentence.") == .uncertain)
         precondition(reply(take, before: nil, now: last, hasText: false) == .uncertain)
+    }
+
+    /// The row has one button. On the phone a second tap on Copy dictation, 0.7 s after the first,
+    /// put the take before on the clipboard, because the next offer read the same. An offer for
+    /// any take but the newest one says so.
+    static func anOfferSaysWhichTakeItHolds() {
+        let first = tap(at: target("Hello")), second = tap(at: target("Hello again"))
+        let old = Take(id: 41, text: "The take before.", finished: Date(), start: first)
+        let new = Take(id: 42, text: "The newest take.", finished: Date(), start: second)
+        var state = SessionState()
+        state.takes = [old, new]
+        precondition(state.latestStart == second.id, "An app that was killed has only its finished takes to go by")
+        state.start = second
+        precondition(state.latestStart == second.id)
+        var ledger = Ledger()
+        for take in [old, new] { ledger.update(take.start!.id) { $0.standing = .unconfirmed } }
+        func offer(_ take: Take, in id: UUID = other) -> Ledger.Offer? {
+            ledger.offer(for: take, in: id, earlier: take.start?.id != state.latestStart)
+        }
+        precondition(offer(new)?.label == "Copy dictation" && offer(new)?.words == new.text)
+        precondition(offer(old)?.label == "Copy earlier dictation" && offer(old)?.words == old.text)
+        ledger.update(first.id) { $0.standing = .offered }
+        precondition(offer(old)?.label == "Insert earlier dictation")
+        precondition(offer(old, in: field)?.label.contains(old.text) == true, "In its own field the offer shows its words")
+        // A take that was cancelled or heard nothing is still the newest thing the user did.
+        state.start = tap(at: target("A third tap"))
+        precondition(offer(new)?.label == "Copy earlier dictation")
+    }
+
+    /// A host can drop the live words when the keyboard closes. The field comes back as it was at
+    /// the tap, under a new identifier, so none of the take is in it and the whole take can go in
+    /// at one tap. On the phone every such take ended as Copy dictation.
+    static func aFieldThatLostTheLiveWords() {
+        let start = tap(at: target(nil, after: nil, hasText: false))
+        let take = Take(id: 51, text: "Every word of the take.", finished: Date(), start: start)
+        var ledger = Ledger()
+        ledger.update(start.id) {
+            $0.draft = Draft(start: start, before: nil, spacing: "", words: "Every word of")
+            $0.field = field
+        }
+        precondition(start.target.matchesSpot(target(nil, after: nil, field: other, hasText: false)))
+        let offer = ledger.offer(for: take, in: other, atStart: true)
+        precondition(offer?.action == .insert && offer?.words == take.text && offer?.label == "Insert dictation")
+        precondition(ledger.offer(for: take, in: other)?.action == .copy, "A field that reads differently may hold some of the words")
+        precondition(ledger.reserveInsert(start.id, in: other, save: { _ in true }))
+        precondition(ledger.offer(for: take, in: other, atStart: true)?.action == .copy, "A host says nothing about a plain insert")
     }
 
     /// One finished take used to replace the one before it, even while that one still waited for its field.

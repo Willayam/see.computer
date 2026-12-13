@@ -32,6 +32,10 @@ struct SessionState: Equatable {
     mutating func dropExpired(at now: Date) {
         takes.removeAll { now.timeIntervalSince($0.finished) >= Bridge.returnWindow }
     }
+
+    /// The tap that began the newest take, whether or not it left a transcript. An app that
+    /// was killed since has only its finished takes to go by.
+    var latestStart: UUID? { start?.id ?? takes.last?.start?.id }
 }
 
 extension SessionState: Codable {
@@ -429,20 +433,22 @@ struct Ledger: Codable, Equatable {
         let label: String
     }
 
-    func offer(for take: Take, in field: UUID, at now: Date = Date()) -> Offer? {
+    /// `atStart`: the field reads as it did at the tap, so it holds none of the take's words.
+    /// `earlier`: a newer take has begun since. The row has one button, so the offer says so.
+    func offer(for take: Take, in field: UUID, at now: Date = Date(), atStart: Bool = false,
+               earlier: Bool = false) -> Offer? {
         guard let start = take.start, now.timeIntervalSince(take.finished) < Bridge.returnWindow,
               let entry = self[start.id] else { return nil }
+        let copy = Offer(take: take, words: take.text, action: .copy,
+                         label: earlier ? "Copy earlier dictation" : "Copy dictation")
         let waitingForDraft = take.sent != true && entry.standing == nil && entry.draft != nil && entry.home != field
-        if entry.standing == .unconfirmed || waitingForDraft {
-            return Offer(take: take, words: take.text, action: .copy, label: "Copy dictation")
-        }
-        guard take.sent != true, entry.standing == .offered else { return nil }
-        if let edit = entry.edit, edit.kept?.isEmpty != true {
-            return Offer(take: take, words: take.text, action: .copy, label: "Copy dictation")
-        }
+        if entry.standing == .unconfirmed || (waitingForDraft && !atStart) { return copy }
+        guard take.sent != true, entry.standing == .offered || waitingForDraft else { return nil }
+        if let edit = entry.edit, edit.kept?.isEmpty != true { return copy }
         let words = Transcript.rest(of: take.text, after: entry.edit?.kept ?? "")
         guard !words.isEmpty else { return nil }
-        let label = start.target.field == field ? "Insert “\(words)”" : "Insert dictation"
+        let label = start.target.field == field ? "Insert “\(words)”"
+            : earlier ? "Insert earlier dictation" : "Insert dictation"
         return Offer(take: take, words: words, action: .insert, label: label)
     }
 
