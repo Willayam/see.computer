@@ -20,6 +20,7 @@
 # Taps on the keyboard go by position. The defaults fit a 402 pt wide iPhone. For another
 # screen set DICTATE, CANCEL, STRIP, LETTER, MIC (the app's mic button) and INPUT (the web
 # page's field) to "x y".
+# Set DELIVERY_SCREENSHOTS to a directory to capture the copy confirmations in copy_twice.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -214,17 +215,18 @@ overlapped() {
 }
 # The host commits the live words as the user switches apps and reports only the last
 # sentence. The user talks on in the other app, and the whole take is in the field once.
-switched_commits() {
+with_long_input() {
     input_wav="$(xcrun simctl get_app_container "$udid" $app data)/Documents/test-input.wav"
     say -v Samantha -o "$build/long.aiff" "I went to the store this morning. [[slnc 700]] The weather was very cold and it was raining. [[slnc 700]] After that I walked home and made a cup of coffee. [[slnc 6000]] Then my brother called about the train."
     afconvert -f WAVE -d LEI16@16000 -c 1 "$build/long.aiff" "$input_wav"
     arm
     status=0
-    switch_after_three_sentences || status=1
+    "$@" || status=1
     cp "$root/../fixtures/en.wav" "$input_wav"
     arm
     return $status
 }
+switched_commits() { with_long_input switch_after_three_sentences; }
 switch_after_three_sentences() {
     focus plain "clear=1&commits=1&"; begin && words plain 125 && ad open com.apple.Preferences || return 1
     sleep 8
@@ -232,6 +234,64 @@ switch_after_three_sentences() {
     front $host; showing; sleep 2; finish; events
     newest_take | grep -q train || { echo "FAIL switched_commits: nothing was heard in the other app"; return 1; }
     same switched_commits "$(text plain)" "$(newest_take)"
+}
+long_tail() { with_long_input finish_long_take; }
+finish_long_take() {
+    focus plain "clear=1&commits=1&"
+    begin && words plain 125 && sleep 12 && finish || return 1
+    took="$(newest_take)"
+    field="$(text plain)"
+    since | awk -F'\t' '$3 ~ /^(inserted|placed|placing_uncertain|unconfirmed)$/ { print "   " $3, $4 }'
+    if [ "$field" = "$took" ] && echo "$took" | grep -Eq 'store.+raining.+coffee.+train' &&
+        saw placed && ! saw unconfirmed; then
+        echo "PASS long_tail: [$field]"
+    else
+        echo "FAIL long_tail: field [$field], expected whole take [$took] and placed without unconfirmed"
+        return 1
+    fi
+}
+copy_twice() {
+    focus noop "clear=1&"
+    begin && sleep 6 && finish && saw transcript_delivered || return 1
+    begin && sleep 6 && finish && saw transcript_delivered || return 1
+    note
+    # iOS tap dispatch adds about 300 ms to the delay between repeat presses.
+    ad press $strip --count 2 --interval-ms 400 || return 1
+    if [ -n "${DELIVERY_SCREENSHOTS:-}" ]; then
+        ad screenshot "$DELIVERY_SCREENSHOTS/copied.png" --no-stabilize
+        sleep 2
+        ad screenshot "$DELIVERY_SCREENSHOTS/copy-earlier-dictation.png"
+    fi
+    sleep 1
+    copies="$(since | awk -F'\t' '$3 == "dictation_copied" { print $4 }')"
+    printf '   dictation_copied: %s\n' "$copies"
+    if [ "$(printf '%s\n' "$copies" | awk 'NF { n++ } END { print n+0 }')" -eq 1 ] &&
+        echo "$copies" | grep -Eq '(^| )newest=yes( |$)' && [ -z "$(text noop)" ]; then
+        echo "PASS copy_twice: one copy, from the newest take; field []"
+    else
+        echo "FAIL copy_twice: expected one copy from the newest take; field [$(text noop)]"
+        return 1
+    fi
+}
+closed_dropped() {
+    focus plain "clear=1&drops=1&"
+    begin && words plain && tell "blur=1" 5 && await transcript_delivered 20 || return 1
+    saw keyboard_gone && [ -z "$(text plain)" ] || {
+        echo "FAIL closed_dropped: expected keyboard_gone and an empty blurred field, got [$(text plain)]"
+        return 1
+    }
+    tell "focus=plain" 2
+    tap "$strip"; sleep 2
+    took="$(newest_take)"
+    field="$(text plain)"
+    since | awk -F'\t' '$3 ~ /^(keyboard_gone|take_stopped|transcript_delivered|inserted|dictation_copied)$/ { print "   " $3, $4 }'
+    if [ -n "$took" ] && [ "$field" = "$took" ] &&
+        since | awk -F'\t' '$3 == "inserted" && $4 ~ /(^| )how=hand( |$)/ { found=1 } END { exit !found }'; then
+        echo "PASS closed_dropped: [$field]"
+    else
+        echo "FAIL closed_dropped: field [$field], expected hand insert of [$took]"
+        return 1
+    fi
 }
 # The same for a field that holds no words when the user leaves.
 switched_empty() {
@@ -296,7 +356,7 @@ reopened() {
     note; shown=$(grep -c keyboard_shown "$log"); tell "clear=1&set=plain&text=$1&focus=plain" 0.5; showing; sleep 5; events
 }
 
-all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits switched_empty restarted legacy unanswered"
+all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits switched_empty restarted legacy unanswered long_tail copy_twice closed_dropped"
 case "${1:-}" in
     setup) udid="${2:?Pass the simulator UDID}"; setup ;;
     scenarios) echo "$all" | tr ' ' '\n' ;;
