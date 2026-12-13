@@ -305,10 +305,15 @@ enum HostContext {
     static func reply(to text: String, before: String?, after: String?, now: String?, nowAfter: String?,
                       hasText: Bool) -> Reply {
         guard !text.isEmpty, form(after) == form(nowAfter) else { return .uncertain }
-        let prior = form(before), reported = form(now)
-        if hasText, reported == form(prior + text) { return .placed }
+        let prior = form(before), reported = form(now), whole = form(prior + text)
+        if hasText, reported == whole { return .placed }
         if reported.isEmpty { return prior.isEmpty && !hasText ? .refused : .uncertain }
-        guard reported == prior else { return .uncertain }
+        guard reported == prior else {
+            // After a long take the host reports only its last sentence or two. The take's end
+            // there, where the earlier text did not end the same way, is the take.
+            let showsEnd = whole.hasSuffix(reported) || reported.hasSuffix(whole)
+            return hasText && showsEnd && !prior.hasSuffix(reported) ? .placed : .uncertain
+        }
         let words = form(text).drop(while: \.isWhitespace)
         return reported.hasSuffix(words) || words.contains(reported) ? .uncertain : .refused
     }
