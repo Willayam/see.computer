@@ -769,6 +769,14 @@ final class KeyboardViewController: UIInputViewController {
             Diagnostics.log("unplaced", ["why": why, "chars": take.text.count, "age_s": age])
             settle(start.id, as: .offered, in: &ledger, field: current.field)
         }
+        func unsure(_ why: String) {
+            Diagnostics.log("unconfirmed", [
+                "why": why, "chars": take.text.count, "age_s": age, "draft_chars": entry?.draft?.text.count ?? -1,
+                "before_chars": before?.count ?? -1, "has_text": proxy.hasText,
+                "known": entry?.draft.map { $0.home == current.field } ?? false,
+            ])
+            settle(start.id, as: .unconfirmed, in: &ledger)
+        }
         // The ledger says the take was sent before the host hears of it, so a keyboard
         // killed in between finds the take sent and does not type it again.
         func send(_ how: String, awaitingReply: Bool = false, _ edits: () -> Void) -> Bool {
@@ -785,12 +793,12 @@ final class KeyboardViewController: UIInputViewController {
             let free = ledger.isFree(current.field, for: start.id)
             guard entry?.edit == nil,
                 let placement = draft.placement(at: current, before: before, ownsMark: ownsMark(draft), sawCommit: sawCommit(draft), mayHaveMoved: free)
-            else { return settle(start.id, as: .unconfirmed, in: &ledger) }
+            else { return unsure("draft_elsewhere") }
             let text = draft.spacing + take.text
             markedDraft = nil
             switch placement {
             case .uncertain:
-                settle(start.id, as: .unconfirmed, in: &ledger)
+                unsure("draft_unseen")
                 return
             case .marked:
                 let after = proxy.documentContextAfterInput
@@ -804,7 +812,7 @@ final class KeyboardViewController: UIInputViewController {
                 return
             case .committed where draft.text != text:
                 guard draft.canErase(before: before) else {
-                    settle(start.id, as: .unconfirmed, in: &ledger)
+                    unsure("draft_changed")
                     return
                 }
                 _ = send("replace") {
@@ -820,7 +828,7 @@ final class KeyboardViewController: UIInputViewController {
             let rest: String
             if let edit {
                 guard let confirmed = edit.remainingWords(in: take, before: before, after: proxy.documentContextAfterInput)
-                else { return settle(start.id, as: .unconfirmed, in: &ledger) }
+                else { return unsure("edit_unseen") }
                 rest = confirmed
             } else {
                 rest = take.text
@@ -832,7 +840,7 @@ final class KeyboardViewController: UIInputViewController {
                 return
             }
             if edit != nil {
-                settle(start.id, as: .unconfirmed, in: &ledger)
+                unsure("edit_complete")
                 return
             }
         }
