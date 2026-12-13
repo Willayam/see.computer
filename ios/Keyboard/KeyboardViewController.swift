@@ -111,6 +111,8 @@ final class KeyboardViewController: UIInputViewController {
         let text: String
         let before: String?
         let after: String?
+        /// The host showed the take's live words as marked text, so it takes marked text.
+        let held: Bool
     }
 
     override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
@@ -797,7 +799,7 @@ final class KeyboardViewController: UIInputViewController {
                 }
                 guard sent else { return }
                 awaitHost(Placing(
-                    take: take, field: current.field, text: text, before: before, after: after))
+                    take: take, field: current.field, text: text, before: before, after: after, held: markHeld))
                 return
             case .committed where draft.text != text:
                 guard draft.canErase(before: before) else {
@@ -872,7 +874,15 @@ final class KeyboardViewController: UIInputViewController {
     private func checkPlacing() {
         guard let placing, let id = placing.take.start?.id else { return }
         let proxy = textDocumentProxy
-        switch fieldReport(on: placing) {
+        let report = fieldReport(on: placing)
+        // A host that held the live words does not turn the final ones away. A field emptied
+        // since was sent with them in it, and typing them again would start the next message.
+        if report == .refused || report == .uncertain, placing.held, !proxy.hasText,
+            proxy.documentContextBeforeInput?.isEmpty != false, proxy.documentContextAfterInput?.isEmpty != false {
+            Diagnostics.log("sent_after_final", ["chars": placing.text.count])
+            return settlePlacing(confirmed: true)
+        }
+        switch report {
         case .placed: return settlePlacing(confirmed: true)
         case .uncertain:
             Diagnostics.log("placing_uncertain", [
