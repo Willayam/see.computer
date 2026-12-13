@@ -48,8 +48,9 @@ final class KeyboardViewController: UIInputViewController {
     /// words its field still lacks. The user can insert them in whichever field the keyboard
     /// is showing. An offer tied to its field would be lost with the field's identifier.
     private var offers: [Ledger.Offer] = []
-    /// Typing puts the offer aside until the keyboard next comes up, so the suggestions return.
-    private var offerSetAside = false
+    /// Typing puts the offers of the moment aside until the keyboard next comes up, so the
+    /// suggestions return. A take that finishes after that still gets its offer.
+    private var offersSetAsideAt = Date.distantPast
     /// The row says Copied until then and takes no tap, so a second tap cannot copy the take before.
     private var copiedUntil = Date.distantPast
     /// Fields that a finished take is still waiting to be typed into.
@@ -223,7 +224,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         Self.shown = self
         isActive = true
-        offerSetAside = false
+        offersSetAsideAt = .distantPast
         strandedMarkCommitted = nil
         hasDictationKey = true
         keys.reset()
@@ -959,9 +960,11 @@ final class KeyboardViewController: UIInputViewController {
     /// The newest take first, because that is the one the user has just dictated.
     private var shownOffer: Ledger.Offer? {
         let now = Date()
-        guard !offerSetAside, now >= copiedUntil, state.phase != .recording, state.phase != .transcribing,
+        guard now >= copiedUntil, state.phase != .recording, state.phase != .transcribing,
             SeeDocumentIdentifier(textDocumentProxy) != nil else { return nil }
-        return offers.last { now.timeIntervalSince($0.take.finished) < Bridge.returnWindow }
+        return offers.last {
+            $0.take.finished > offersSetAsideAt && now.timeIntervalSince($0.take.finished) < Bridge.returnWindow
+        }
     }
 
     @objc private func offerTapped() {
@@ -1174,9 +1177,10 @@ final class KeyboardViewController: UIInputViewController {
 
     private func prepareForManualEdit() {
         settlePlacing()
-        if !offers.isEmpty, !offerSetAside {
-            offerSetAside = true
-            render()
+        if !offers.isEmpty {
+            let wasShown = shownOffer != nil
+            offersSetAsideAt = Date()
+            if wasShown { render() }
         }
         guard state.phase == .recording || state.phase == .transcribing, let start = state.start,
             let current = currentTarget, isIn(start) else { return }
