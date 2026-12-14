@@ -148,7 +148,7 @@ fn run_events(sink: Sink, events: mpsc::Receiver<Message>) {
                 Action::Wait
             }
             Ok(Message::Cloud(utterance, mut report)) => {
-                let action = race.cloud(utterance, &mut report);
+                deliver(sink, race.cloud(utterance, &mut report));
                 let metadata = serde_json::json!({
                     "outcome": report.outcome.label(),
                     "open_ms": report.open_ms,
@@ -156,33 +156,38 @@ fn run_events(sink: Sink, events: mpsc::Receiver<Message>) {
                     "reply_ms": report.reply_ms,
                 });
                 sink.send(CLOUD_REPORT, utterance, 0, &metadata.to_string());
-                action
+                continue;
             }
             Err(Timeout) => race.tick(Instant::now()),
             Err(Disconnected) => break,
         };
-        if let Action::Deliver {
-            job,
-            result,
-            source,
-        } = action
-        {
-            match result {
-                Ok(text) => {
-                    let code = match source {
-                        Source::Local => 0,
-                        Source::Cloud => 2,
-                    };
-                    sink.send(
-                        DONE,
-                        job.0,
-                        code,
-                        text.as_ref().map_or("", |text| text.as_str()),
-                    );
-                }
-                Err(error) => sink.send(DONE, job.0, 1, &error.to_string()),
-            }
+        deliver(sink, action);
+    }
+}
+
+fn deliver(sink: Sink, action: Action) {
+    let Action::Deliver {
+        job,
+        result,
+        source,
+    } = action
+    else {
+        return;
+    };
+    match result {
+        Ok(text) => {
+            let code = match source {
+                Source::Local => 0,
+                Source::Cloud => 2,
+            };
+            sink.send(
+                DONE,
+                job.0,
+                code,
+                text.as_ref().map_or("", |text| text.as_str()),
+            );
         }
+        Err(error) => sink.send(DONE, job.0, 1, &error.to_string()),
     }
 }
 
