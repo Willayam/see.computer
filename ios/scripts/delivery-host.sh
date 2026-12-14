@@ -252,6 +252,71 @@ switch_after_three_sentences() {
     newest_take | grep -q train || { echo "FAIL switched_commits: nothing was heard in the other app"; return 1; }
     same switched_commits "$(text plain)" "$(newest_take)"
 }
+# Stop before the words committed on leaving can be marked again on return.
+stopped_after_erase() { with_long_input stop_during_erase; }
+stop_during_erase() {
+    # The erase usually starts 1.15 s after keyboard_shown. On this rig the
+    # tap command took about 750 ms to log stop_sent. Try other offsets for
+    # simulators where the command takes more or less time.
+    for delay_ms in 550 750 950 350; do
+        focus plain "clear=1&commits=1&"
+        begin && words plain 125 && ad open com.apple.Preferences || return 1
+        sleep 8
+        note
+        ad open "$host" || return 1
+        wait_for_erase_tap "$delay_ms" || return 1
+        tap "$dictate" || return 1
+        await stop_sent 5 && await transcript_delivered 30 || return 1
+        sleep 2
+        since | awk -F'\t' '$3 ~ /^(keyboard_shown|draft_erased|stop_sent|inserted|unplaced)$/ { print "   " $0 }'
+
+        erased_at=$(since | awk -F'\t' '$3 == "draft_erased" { print $1; exit }')
+        stopped_at=$(since | awk -F'\t' '$3 == "stop_sent" { print $1; exit }')
+        remarked_at=$(awk -F'\t' -v erased="$erased_at" '$1 >= erased && $2 ~ /^plain mark\([1-9]/ { print $1; exit }' "$fields/history.tsv")
+        if [ -z "$erased_at" ] || [ "$stopped_at" -le "$erased_at" ] ||
+            { [ -n "$remarked_at" ] && [ "$stopped_at" -ge "$remarked_at" ]; }; then
+            echo "   missed the erase window (tap at +${delay_ms}ms, next mark ${remarked_at:-none})"
+            continue
+        fi
+
+        took=$(newest_take)
+        field=$(text plain)
+        if [ -n "$took" ] && [ "$field" = "$took" ] &&
+            since | awk -F'\t' -v stop="$stopped_at" '
+                $1 >= stop && $3 == "inserted" && $4 ~ /(^| )how=plain( |$)/ { found=1 }
+                END { exit !found }'; then
+            echo "PASS stopped_after_erase: [$field]"
+            return 0
+        fi
+        echo "FAIL stopped_after_erase: field [$field], expected a plain insert of [$took]"
+        return 1
+    done
+    echo "FAIL stopped_after_erase: all attempts missed the erase window"
+    return 1
+}
+wait_for_erase_tap() {
+    python3 - "$log" "$mark" "$1" <<'PY'
+import sys
+import time
+
+path, mark, delay_ms = sys.argv[1:]
+deadline = time.monotonic() + 8
+with open(path) as log:
+    for _ in range(int(mark)):
+        next(log)
+    while time.monotonic() < deadline:
+        entry = log.readline().split("\t", 3)
+        if len(entry) == 4 and entry[2] == "keyboard_shown":
+            tap_at = (int(entry[0]) + int(delay_ms)) / 1000
+            time.sleep(max(0, tap_at - time.time()))
+            break
+        if entry == [""]:
+            time.sleep(0.02)
+    else:
+        sys.exit("   never saw keyboard_shown on return")
+PY
+}
+
 long_tail() { with_long_input finish_long_take; }
 finish_long_take() {
     focus plain "clear=1&commits=1&"
@@ -402,7 +467,7 @@ reopened() {
     note; shown=$(grep -c keyboard_shown "$log"); tell "clear=1&set=plain&text=$1&focus=plain" 0.5; showing; sleep 5; events
 }
 
-all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits switched_empty restarted legacy unanswered long_tail copy_twice closed_dropped sent_after_final typed_then_offered"
+all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits stopped_after_erase switched_empty restarted legacy unanswered long_tail copy_twice closed_dropped sent_after_final typed_then_offered"
 case "${1:-}" in
     setup) udid="${2:?Pass the simulator UDID}"; setup ;;
     scenarios) echo "$all" | tr ' ' '\n' ;;
