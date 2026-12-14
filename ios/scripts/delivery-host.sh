@@ -481,7 +481,7 @@ case "${1:-}" in
     run)
         udid="${2:?Pass the simulator UDID}"
         shift 2
-        dictate="${DICTATE:-336 563}" cancel="${CANCEL:-256 563}" strip="${STRIP:-110 563}" letter="${LETTER:-21 662}"
+        dictate="${DICTATE:-330 556}" cancel="${CANCEL:-238 556}" strip="${STRIP:-107 556}" letter="${LETTER:-21 662}"
         mic="${MIC:-38 84}" input="${INPUT:-199 90}" port="${PORT:-8731}" fails=0 told=0
         places
         # Safari needs a page to type into. The server lives as long as this run.

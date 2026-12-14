@@ -1422,8 +1422,9 @@ final class KeyboardViewController: UIInputViewController {
         guard let root = view else { return }
         // iOS pins a custom keyboard's bottom above its own globe row and usually draws 17 pt of
         // keyboard above the view. 757 px starts the view at the top of Apple's suggestion strip on
-        // an iPhone 17 Pro. The extra inset is the touch margin under the bottom row's caps.
-        let height = root.heightAnchor.constraint(equalToConstant: 757.0 / 3 + Key.capInset)
+        // an iPhone 17 Pro, and 14 pt more gives the Dictate bar a 44 pt cap. The extra inset is the
+        // touch margin under the bottom row's caps.
+        let height = root.heightAnchor.constraint(equalToConstant: 757.0 / 3 + 14 + Key.capInset)
         height.priority = .defaultHigh
         height.isActive = true
         root.clipsToBounds = true
@@ -1489,8 +1490,8 @@ final class KeyboardViewController: UIInputViewController {
         keys.endDelete = { [weak self] in self?.deleteUp() }
 
         let controls = UIStackView(arrangedSubviews: [cancel, bar])
-        controls.spacing = 4
-        let cancelWidth = cancel.widthAnchor.constraint(equalToConstant: 44)
+        controls.spacing = 8
+        let cancelWidth = cancel.widthAnchor.constraint(equalToConstant: 48)
         cancelWidth.priority = .defaultHigh
         cancelWidth.isActive = true
         for child in [completions, statusRow, offerButton, controls, keys] {
@@ -1504,9 +1505,10 @@ final class KeyboardViewController: UIInputViewController {
             controls.topAnchor.constraint(equalTo: root.topAnchor, constant: 4),
             controls.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
 
-            bar.widthAnchor.constraint(equalToConstant: 108),
-            completions.topAnchor.constraint(equalTo: controls.topAnchor, constant: CompletionStrip.textDrop),
-            completions.bottomAnchor.constraint(equalTo: controls.bottomAnchor, constant: CompletionStrip.textDrop),
+            bar.widthAnchor.constraint(equalToConstant: 120),
+            // The words keep the height of Apple's strip, level with the middle of the taller Dictate bar.
+            completions.centerYAnchor.constraint(equalTo: controls.centerYAnchor, constant: CompletionStrip.textDrop),
+            completions.heightAnchor.constraint(equalToConstant: 36),
             completions.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 7),
             completions.trailingAnchor.constraint(equalTo: controls.leadingAnchor, constant: -6),
             statusRow.centerYAnchor.constraint(equalTo: controls.centerYAnchor),
