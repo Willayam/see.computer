@@ -71,6 +71,7 @@ jobs:
           workspaces: ios/core
       - run: cargo fmt --check
       - run: cargo clippy --target aarch64-apple-ios -- -D warnings
+      - run: cargo test
 
       - name: Link the distribution app, keyboard and Live Activity
         working-directory: .

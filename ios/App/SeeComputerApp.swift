@@ -8,6 +8,7 @@ struct SeeComputerApp: App {
     #endif
 
     init() {
+        CloudKey.provisionFromEnvironment()
         #if DEBUG
             if Bench.isRequested {
                 Self.bench.start()

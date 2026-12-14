@@ -479,11 +479,15 @@ impl Worker {
     }
 
     pub fn submit(&mut self, audio: Audio16k) -> Result<JobId, EngineError> {
-        self.next = self.next.wrapping_add(1);
-        let job = JobId(self.next);
+        let job = self.next_job_id();
+        self.next = job.0;
         self.interrupt_preview(Job::Transcribe(job, Instant::now(), audio))
             .map_err(|_| EngineError::Inference("transcription worker stopped".to_owned()))?;
         Ok(job)
+    }
+
+    pub(crate) fn next_job_id(&self) -> JobId {
+        JobId(self.next.wrapping_add(1))
     }
 
     /// Best-effort: a worker that is still loading warms itself, and a dead

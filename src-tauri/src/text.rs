@@ -25,6 +25,11 @@ impl Text {
     }
 }
 
+pub fn stray_letter(text: &str) -> bool {
+    let text = text.trim_end_matches(|ch: char| ch.is_ascii_punctuation());
+    text.chars().count() == 1 && text.chars().all(char::is_alphabetic)
+}
+
 #[cfg(test)]
 mod tests {
     use super::Text;

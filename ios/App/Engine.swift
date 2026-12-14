@@ -11,10 +11,29 @@ final class Engine {
         case failed(String)
     }
 
+    enum Source: String {
+        case local, cloud
+    }
+
+    struct CloudReport: Decodable {
+        let outcome: String
+        let openMS: UInt64?
+        let readyMS: UInt64?
+        let replyMS: UInt64?
+
+        enum CodingKeys: String, CodingKey {
+            case outcome
+            case openMS = "open_ms"
+            case readyMS = "ready_ms"
+            case replyMS = "reply_ms"
+        }
+    }
+
     static let shared = Engine()
 
     var onStage: ((Stage) -> Void)?
-    var onDone: ((UInt64, Result<String, EngineFailure>) -> Void)?
+    var onDone: ((UInt64, Result<String, EngineFailure>, Source) -> Void)?
+    var onCloudReport: ((UInt64, CloudReport) -> Void)?
     /// The number `begin` gave the take, then its words so far.
     var onPreview: ((UInt64, String) -> Void)?
 
@@ -68,9 +87,27 @@ final class Engine {
         case Int(SeeEventPreview):
             onPreview?(a, text)
         case Int(SeeEventDone):
-            onDone?(a, b == 0 ? .success(text) : .failure(EngineFailure(message: text)))
+            if b == 1 {
+                onDone?(a, .failure(EngineFailure(message: text)), .local)
+            } else {
+                onDone?(a, .success(text), b == 2 ? .cloud : .local)
+            }
+        case Int(SeeEventCloudReport):
+            if let report = try? JSONDecoder().decode(CloudReport.self, from: Data(text.utf8)) {
+                onCloudReport?(a, report)
+            }
         default:
             break
+        }
+    }
+
+    func setCloud(enabled: Bool, key: String?) {
+        call { handle in
+            if let key {
+                key.withCString { see_engine_cloud(handle, enabled, $0) }
+            } else {
+                see_engine_cloud(handle, enabled, nil)
+            }
         }
     }
 

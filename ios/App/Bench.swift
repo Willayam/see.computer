@@ -15,13 +15,30 @@
         private var startedAt = Date()
         private var runs = 0
         private let limit = 40
-        private let log = Paths.documents.appendingPathComponent("bench.jsonl")
+        private var log: URL {
+            Paths.documents.appendingPathComponent(Self.cloudRequested ? "cloud-bench.jsonl" : "bench.jsonl")
+        }
 
-        static var isRequested: Bool { CommandLine.arguments.contains("-seeBench") }
+        private var replayTake: UInt64 = 0
+        private var replayJob: UInt64 = 0
+        private var replayStarted = DispatchTime.now()
+        private var replayFinished = DispatchTime.now()
+        private var replayResult: [String: Any]?
+        private var replayReport: Engine.CloudReport?
+
+        private static var cloudOff: Bool { CommandLine.arguments.contains("-seeCloudBenchOff") }
+        private static var cloudRequested: Bool {
+            cloudOff || CommandLine.arguments.contains("-seeCloudBench")
+        }
+        static var isRequested: Bool { cloudRequested || CommandLine.arguments.contains("-seeBench") }
 
         func start() {
             samples = WavFile.samples16k(Paths.documents.appendingPathComponent("bench.wav")) ?? []
             try? FileManager.default.removeItem(at: log)
+            if Self.cloudRequested {
+                startCloudReplay()
+                return
+            }
             write(["event": "launch", "samples": samples.count, "footprint_mb": footprint()])
             keepAlive()
             let engineStarted = Date()
@@ -40,7 +57,7 @@
                     break
                 }
             }
-            Engine.shared.onDone = { [weak self] _, result in
+            Engine.shared.onDone = { [weak self] _, result, _ in
                 guard let self else { return }
                 var line: [String: Any] = [
                     "event": "run", "n": self.runs, "wall_ms": ms(since: self.startedAt),
@@ -57,6 +74,92 @@
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.run() }
             }
             Engine.shared.start(previews: false)
+        }
+
+        private func startCloudReplay() {
+            let prefix = "-seeCloudBenchID="
+            let id = CommandLine.arguments.first { $0.hasPrefix(prefix) }
+            write([
+                "event": "launch", "samples": samples.count,
+                "id": id.map { String($0.dropFirst(prefix.count)) } ?? "",
+            ])
+            guard !samples.isEmpty else {
+                write(["event": "missing-audio"])
+                return
+            }
+            keepAlive()
+            let engine = Engine.shared
+            engine.onStage = { [weak self] stage in
+                switch stage {
+                case .ready: self?.replay()
+                case .failed: self?.write(["event": "engine-failed"])
+                default: break
+                }
+            }
+            engine.onCloudReport = { [weak self] take, report in
+                guard let self, take == self.replayTake else { return }
+                self.replayReport = report
+                self.recordReplay()
+            }
+            engine.onDone = { [weak self] job, result, source in
+                guard let self, job == self.replayJob else { return }
+                let elapsed = DispatchTime.now().uptimeNanoseconds - self.replayFinished.uptimeNanoseconds
+                let words = try? result.get().split(whereSeparator: \.isWhitespace).count
+                self.replayResult = [
+                    "event": "run", "n": self.runs + 1,
+                    "engine": words == nil ? "failure" : source.rawValue,
+                    "finish_ms": elapsed / 1_000_000, "words": words ?? 0,
+                    "foreground": UIApplication.shared.applicationState == .active,
+                ]
+                self.recordReplay()
+            }
+            engine.start(previews: true)
+            engine.setCloud(enabled: !Self.cloudOff, key: CloudKey.load())
+        }
+
+        private func replay() {
+            replayResult = nil
+            replayReport = nil
+            Engine.shared.warm()
+            replayTake = Engine.shared.begin()
+            replayStarted = .now()
+            feedReplay(from: 0)
+        }
+
+        private func feedReplay(from offset: Int) {
+            let end = min(offset + 683, samples.count)
+            let deadline = replayStarted + .nanoseconds(end * 1_000_000_000 / 16_000)
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [self] in
+                Engine.shared.feed(Array(samples[offset..<end]))
+                if end < samples.count {
+                    feedReplay(from: end)
+                } else {
+                    // The app waits 150 ms for the last microphone block, and the microphone keeps delivering.
+                    for block in 1...3 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.043 * Double(block)) {
+                            Engine.shared.feed([Float](repeating: 0, count: 683))
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
+                        replayFinished = .now()
+                        replayJob = Engine.shared.finish()
+                    }
+                }
+            }
+        }
+
+        private func recordReplay() {
+            guard var line = replayResult, let report = replayReport else { return }
+            replayResult = nil
+            line["outcome"] = report.outcome
+            line["open_ms"] = report.openMS.map { $0 as Any } ?? NSNull()
+            line["ready_ms"] = report.readyMS.map { $0 as Any } ?? NSNull()
+            line["reply_ms"] = report.replyMS.map { $0 as Any } ?? NSNull()
+            write(line)
+            runs += 1
+            let once = Self.cloudOff || CommandLine.arguments.contains("-seeCloudBenchOnce")
+            guard !once, runs < 5 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.replay() }
         }
 
         private func run() {

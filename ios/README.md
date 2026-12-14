@@ -1,6 +1,6 @@
 # see.computer for iPhone
 
-A voice keyboard for iOS. It runs the Mac app's speech engine and text passes on the phone, so dictation stays on the device and reads the same dictionary. You can install it directly from Xcode or distribute the store build through TestFlight.
+A voice keyboard for iOS. It runs the Mac app's speech engine and text passes on the phone and reads the same dictionary. Dictation stays on the device by default. You can install it directly from Xcode or distribute the store build through TestFlight.
 
 ## Install
 
@@ -15,10 +15,14 @@ On the phone:
 
 1. Open see.computer. It downloads the 670 MB speech model on first launch. Keep the screen open until it finishes.
 2. In Settings, go to General > Keyboard > Keyboards > Add New Keyboard and choose see.computer.
-3. Tap see.computer in that list and turn on Allow Full Access. The keyboard needs it to reach the app. It uses no network.
+3. Tap see.computer in that list and turn on Allow Full Access. The keyboard needs it to reach the app. The keyboard itself makes no network requests.
 4. In any text field, hold the globe key and choose see.computer.
 
 To use your Mac dictionary, tap **Use the dictionary from your Mac** in the app and choose iCloud Drive > Documents > see.computer. The app copies `vocabulary.md` and `learned.md` each time it comes forward. The phone only reads them, so corrections made on the phone do not teach it anything yet.
+
+## Optional cloud transcription
+
+In the see.computer app's **Settings**, paste and save your AssemblyAI key under **Cloud transcription**, then turn it on. The app stores the key in the iPhone's Keychain. While you dictate, the app streams the take's audio to AssemblyAI's EU service. Parakeet still supplies the live preview and delivers its result when the cloud is slow or offline. The app waits at most 300 ms after the take reaches the speech engine before using a local result that is ready.
 
 ## TestFlight
 
