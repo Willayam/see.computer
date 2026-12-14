@@ -27,7 +27,8 @@ const REPLY: Duration = Duration::from_secs(3);
 const CONNECT: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(5);
 const WRITE: Duration = Duration::from_millis(100);
-const MIN_FRAME: usize = RATE as usize / 50;
+// The service asks for frames of 50 ms to 1 s. The iPhone's microphone hands over 43 ms blocks.
+const MIN_FRAME: usize = RATE as usize / 20;
 const MAX_FRAME: usize = RATE as usize;
 pub const CLOUD_BUDGET: Duration = Duration::from_millis(300);
 #[cfg(target_os = "macos")]
@@ -41,7 +42,6 @@ pub struct Cloud {
     vocabulary: PathBuf,
     endpoint: Arc<str>,
     key: Arc<OnceLock<Option<String>>>,
-    min_frame: usize,
 }
 
 impl Cloud {
@@ -53,7 +53,6 @@ impl Cloud {
                 .unwrap_or_else(|_| ENDPOINT.into())
                 .into(),
             key: Arc::new(OnceLock::new()),
-            min_frame: MIN_FRAME,
         }
     }
 
@@ -61,8 +60,6 @@ impl Cloud {
     pub fn with_key(enabled: bool, vocabulary: PathBuf, key: Option<String>) -> Self {
         let mut cloud = Self::new(Arc::new(AtomicBool::new(enabled)), vocabulary);
         cloud.key = Arc::new(OnceLock::from(key));
-        // The iPhone mic hands us 43 ms blocks. The API asks for at least 50 ms.
-        cloud.min_frame = RATE as usize / 20;
         cloud
     }
 
@@ -145,7 +142,7 @@ impl Cloud {
         lock(status).open_ms = Some(ms(started.elapsed()));
         // Read during the hold, so no file access sits between the reply and the paste.
         let lexicon = Lexicon::load(self.vocabulary.clone());
-        let outcome = match converse(&mut socket, started, rx, status, self.min_frame) {
+        let outcome = match converse(&mut socket, started, rx, status) {
             Ok(raw) => Text::parse(lexicon.rewrite(&raw))
                 .map_or(Outcome::Missed(Miss::Empty), Outcome::Text),
             Err(miss) => Outcome::Missed(miss),
@@ -294,23 +291,9 @@ pub struct Stream {
     reply: Option<Reply>,
 }
 
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-pub struct Cancel(Arc<Mutex<Status>>);
-
-impl Drop for Cancel {
-    fn drop(&mut self) {
-        lock(&self.0).cancelled = true;
-    }
-}
-
 impl Stream {
     pub fn is_live(&self) -> bool {
         self.tx.is_some()
-    }
-
-    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-    pub fn cancel_on_drop(&self) -> Option<Cancel> {
-        self.is_live().then(|| Cancel(self.status.clone()))
     }
 
     pub fn feed(&self, audio: &Audio16k) {
@@ -443,7 +426,6 @@ fn converse(
     started: Instant,
     rx: &Receiver<Command>,
     status: &Mutex<Status>,
-    min_frame: usize,
 ) -> Result<String, Miss> {
     let mut ready = false;
     let mut forced = None;
@@ -463,14 +445,14 @@ fn converse(
         } else if ready {
             match rx.try_recv() {
                 Ok(Command::Audio(audio)) => {
-                    if send_audio(socket, &mut samples, &audio, min_frame, false).is_err() {
+                    if send_audio(socket, &mut samples, &audio, false).is_err() {
                         return Err(Miss::Closed);
                     }
                     lock(status).pending -= 1;
                     continue;
                 }
                 Ok(Command::Finish(tail, finished)) => {
-                    if send_audio(socket, &mut samples, &tail, min_frame, true).is_err()
+                    if send_audio(socket, &mut samples, &tail, true).is_err()
                         || socket
                             .send(Message::Text(r#"{"type":"ForceEndpoint"}"#.into()))
                             .is_err()
@@ -537,20 +519,19 @@ fn send_audio(
     socket: &mut Socket,
     samples: &mut Vec<f32>,
     audio: &Audio16k,
-    min_frame: usize,
     tail: bool,
 ) -> tungstenite::Result<()> {
     samples.extend_from_slice(audio.samples());
     let mut sent = 0;
     for frame in samples.chunks(MAX_FRAME) {
-        if frame.len() < min_frame && !tail {
+        if frame.len() < MIN_FRAME && !tail {
             break;
         }
-        let mut pcm = Vec::with_capacity(frame.len().max(min_frame) * 2);
+        let mut pcm = Vec::with_capacity(frame.len().max(MIN_FRAME) * 2);
         for sample in frame {
             pcm.extend_from_slice(&((*sample * 32768.0).round() as i16).to_le_bytes());
         }
-        pcm.resize(pcm.len().max(min_frame * 2), 0);
+        pcm.resize(pcm.len().max(MIN_FRAME * 2), 0);
         socket.send(Message::Binary(pcm.into()))?;
         sent += frame.len();
     }

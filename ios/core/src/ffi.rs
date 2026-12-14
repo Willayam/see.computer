@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use crate::boost::Lexicon;
-use crate::cloud::{self, Cloud, Report, Stream};
+use crate::cloud::{Cloud, Report, Stream};
 use crate::engine::{Event, Loader, Models, Phase, Worker};
 use crate::mic::Audio16k;
 use crate::race::{Action, Race, Source, Take};
@@ -27,7 +27,6 @@ pub struct SeeEngine {
     events: mpsc::Sender<Message>,
     cloud: Cloud,
     stream: Option<(u64, Stream)>,
-    finishing_cloud: Option<cloud::Cancel>,
 }
 
 enum Message {
@@ -91,7 +90,6 @@ pub unsafe extern "C" fn see_engine_start(
         events: reply,
         cloud: Cloud::with_key(false, Lexicon::default_path(), None),
         stream: None,
-        finishing_cloud: None,
     }))
 }
 
@@ -213,7 +211,6 @@ pub unsafe extern "C" fn see_engine_cloud(
 pub unsafe extern "C" fn see_engine_begin(engine: *mut SeeEngine) -> u64 {
     let engine = &mut *engine;
     let _ = engine.events.send(Message::Cancel);
-    engine.finishing_cloud = None;
     let (terms, receiver) = mpsc::channel();
     let _ = terms.send(Vec::new());
     let utterance = engine.worker.begin_context(receiver);
@@ -267,7 +264,6 @@ pub unsafe extern "C" fn see_engine_finish(
     let _ = engine
         .events
         .send(Message::Finish(take, stream.is_live(), since));
-    engine.finishing_cloud = stream.cancel_on_drop();
     stream.finish(&tail);
     if let Err(error) = engine.worker.submit(tail) {
         let _ = engine.events.send(Event::Done(job, Err(error)).into());
@@ -282,7 +278,6 @@ pub unsafe extern "C" fn see_engine_discard(engine: *mut SeeEngine) {
     let engine = &mut *engine;
     let _ = engine.events.send(Message::Cancel);
     engine.stream = None;
-    engine.finishing_cloud = None;
     engine.worker.discard();
 }
 

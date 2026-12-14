@@ -13,7 +13,6 @@ fn server(run: impl FnOnce(Server) + Send + 'static) -> (Cloud, JoinHandle<()>) 
         vocabulary: PathBuf::new(),
         endpoint: format!("ws://{}/v3/ws", listener.local_addr().unwrap()).into(),
         key: Arc::new(OnceLock::from(Some("synthetic".into()))),
-        min_frame: MIN_FRAME,
     };
     let worker = thread::spawn(move || {
         let (tcp, _) = listener.accept().unwrap();

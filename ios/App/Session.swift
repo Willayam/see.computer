@@ -448,8 +448,8 @@ final class Session: ObservableObject {
                 pending.cancel()
                 pendingFinish = nil
                 microphone.endCapture()
+                engine.discard()
             }
-            engine.discard()
             // A transcript still in flight now matches no job and lands nowhere.
             job = 0
         default:

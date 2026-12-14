@@ -134,6 +134,12 @@
                 if end < samples.count {
                     feedReplay(from: end)
                 } else {
+                    // The app waits 150 ms for the last microphone block, and the microphone keeps delivering.
+                    for block in 1...3 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.043 * Double(block)) {
+                            Engine.shared.feed([Float](repeating: 0, count: 683))
+                        }
+                    }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
                         replayFinished = .now()
                         replayJob = Engine.shared.finish()
