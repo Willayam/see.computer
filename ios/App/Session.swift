@@ -72,8 +72,9 @@ final class Session: ObservableObject {
     private var comparesTake = false
     private var comparisonWinner: ComparisonLog.Delivered?
 
-    /// A keyboard that stops pinging has gone: the user left, or it was killed.
-    private static let keyboardGoneAfter: TimeInterval = 3
+    /// A keyboard that stops pinging has gone: the user left, or it was killed. A host also closes
+    /// it when the user scrolls, so the wait is long enough to read and tap the field again.
+    private static let keyboardGoneAfter: TimeInterval = 30
     /// A take the user walked away from ends after this, in case they forgot it.
     private static let awayLimit: TimeInterval = 5 * 60
     private static let recentLimit = 30
