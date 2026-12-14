@@ -515,4 +515,5 @@ fn send_audio(
 }
 
 #[cfg(test)]
+#[path = "cloud/tests.rs"]
 mod tests;

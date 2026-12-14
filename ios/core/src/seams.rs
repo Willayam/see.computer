@@ -26,15 +26,20 @@ pub mod paths {
 }
 
 pub mod mic {
-    pub struct Audio16k(Vec<f32>);
+    use std::sync::Arc;
+
+    pub const RATE: u32 = 16_000;
+
+    #[derive(Clone)]
+    pub struct Audio16k(Arc<[f32]>);
 
     impl Audio16k {
         pub(crate) fn from_samples(samples: Vec<f32>) -> Self {
-            Self(samples)
+            Self(samples.into())
         }
 
         pub fn silence(seconds: f32) -> Self {
-            Self(vec![0.0; (seconds * 16_000.0) as usize])
+            Self::from_samples(vec![0.0; (seconds * RATE as f32) as usize])
         }
 
         pub fn samples(&self) -> &[f32] {
