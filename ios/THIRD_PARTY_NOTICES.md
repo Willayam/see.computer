@@ -1,3 +1,7 @@
+# Cloud transcription
+
+The app's AssemblyAI streaming client uses tungstenite, licensed under MIT or Apache-2.0. Other Rust dependencies are listed in [core/Cargo.lock](core/Cargo.lock), with their licenses recorded on crates.io.
+
 # Keyboard language data
 
 The English and Swedish word models include vocabulary and frequency estimates derived from the AOSP LatinIME English (US) and Swedish dictionaries. The upstream notice follows. [AOSP dictionaries](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/refs/heads/main/dictionaries/)

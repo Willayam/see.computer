@@ -15,6 +15,8 @@ use seams::{context, learn, library, mic, paths, shadow};
 mod align;
 #[path = "../../../src-tauri/src/boost.rs"]
 mod boost;
+#[path = "../../../src-tauri/src/cloud.rs"]
+mod cloud;
 #[path = "../../../src-tauri/src/engine/mod.rs"]
 mod engine;
 #[path = "../../../src-tauri/src/filler.rs"]
@@ -31,3 +33,4 @@ mod text;
 mod vocabulary;
 
 mod ffi;
+mod race;
