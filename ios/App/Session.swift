@@ -512,7 +512,7 @@ final class Session: ObservableObject {
             stats.refresh()
             if comparesTake {
                 comparisonWinner = .init(job: finishedJob, time: now, seconds: spokenSeconds,
-                                         source: source, ms: engineMs, text: text)
+                                         source: source, text: text)
             }
         case .failure(let failure):
             Diagnostics.log("engine_error", ["error": failure.message, "engine_ms": engineMs])

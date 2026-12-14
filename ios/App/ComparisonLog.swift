@@ -6,7 +6,6 @@ enum ComparisonLog {
         let time: Date
         let seconds: Double
         let source: Engine.Source
-        let ms: Int
         let text: String
     }
 
@@ -21,7 +20,7 @@ enum ComparisonLog {
                 "time": Int64(winner.time.timeIntervalSince1970 * 1000),
                 "audio_s": winner.seconds,
                 "winner": winner.source.rawValue,
-                "winner_ms": winner.ms, "loser_ms": other.ms,
+                "winner_ms": other.deliveredMs, "loser_ms": other.ms,
                 "winner_text": winner.text, "loser_text": other.text,
             ]
             guard let line = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) else { return }

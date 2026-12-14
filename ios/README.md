@@ -24,7 +24,7 @@ To use your Mac dictionary, tap **Use the dictionary from your Mac** in the app 
 
 In the see.computer app's **Settings**, paste and save your AssemblyAI key under **Cloud transcription**, then turn it on. The app stores the key in the iPhone's Keychain. While you dictate, the app streams the take's audio to AssemblyAI's EU service. Parakeet still supplies the live preview and delivers its result when the cloud is slow or offline. The app waits at most 300 ms after the take reaches the speech engine before using a local result that is ready.
 
-When both engines return text, the app keeps the latest 500 comparisons and their timings in its private iPhone storage, and erases them when you turn cloud transcription off or remove the key. Use `ios/scripts/pull-compare.sh` to copy the file from a connected iPhone.
+When both engines return text, the app keeps the latest 500 comparisons in its private iPhone storage: both texts, which engine's text was used, and how long each engine took after the take ended. It erases them when you turn cloud transcription off or remove the key. Use `ios/scripts/pull-compare.sh` to copy the file from a connected iPhone.
 
 ## TestFlight
 

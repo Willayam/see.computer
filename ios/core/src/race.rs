@@ -36,6 +36,8 @@ pub struct Comparison {
     pub source: Source,
     pub text: Text,
     pub elapsed: Duration,
+    /// How long the delivered engine took, without the time its result was held.
+    pub delivered: Duration,
 }
 
 #[derive(Default)]
@@ -59,6 +61,7 @@ pub enum Race {
         take: Take,
         since: Instant,
         waiting: Source,
+        delivered: Duration,
     },
 }
 
@@ -93,6 +96,7 @@ impl Race {
                         take,
                         since,
                         waiting: Source::Cloud,
+                        delivered: now.duration_since(since),
                     };
                     Self::delivery(job, result, Source::Local, None)
                 }
@@ -105,6 +109,7 @@ impl Race {
                 take,
                 since,
                 waiting: Source::Local,
+                delivered,
             } if take.job == job => {
                 *self = Self::Idle;
                 match result {
@@ -113,6 +118,7 @@ impl Race {
                         source: Source::Local,
                         text,
                         elapsed: now.duration_since(since),
+                        delivered,
                     }),
                     _ => Action::Wait,
                 }
@@ -132,6 +138,7 @@ impl Race {
                 take,
                 since,
                 waiting: Source::Cloud,
+                delivered,
             } if take.utterance == utterance => {
                 *self = Self::Idle;
                 return match &report.outcome {
@@ -140,6 +147,7 @@ impl Race {
                         source: Source::Cloud,
                         text: text.clone(),
                         elapsed: now.duration_since(since),
+                        delivered,
                     }),
                     Outcome::Missed(_) => Action::Wait,
                 };
@@ -153,6 +161,7 @@ impl Race {
             Outcome::Text(text) => {
                 let comparison = match std::mem::take(self) {
                     Self::Holding {
+                        since,
                         local: Ok(Some(text)),
                         elapsed,
                         ..
@@ -161,12 +170,14 @@ impl Race {
                         source: Source::Local,
                         text,
                         elapsed,
+                        delivered: now.duration_since(since),
                     }),
                     Self::Both { since, .. } => {
                         *self = Self::Trailing {
                             take,
                             since,
                             waiting: Source::Local,
+                            delivered: now.duration_since(since),
                         };
                         None
                     }
@@ -195,18 +206,24 @@ impl Race {
 
     pub fn tick(&mut self, now: Instant) -> Action {
         match *self {
-            Self::Holding { take, since, .. } if now >= since + CLOUD_BUDGET => {
-                let Self::Holding { local, .. } = std::mem::replace(
-                    self,
-                    Self::Trailing {
-                        take,
-                        since,
-                        waiting: Source::Cloud,
-                    },
-                ) else {
-                    unreachable!();
+            Self::Holding {
+                take,
+                since,
+                elapsed,
+                ..
+            } if now >= since + CLOUD_BUDGET => {
+                let trailing = Self::Trailing {
+                    take,
+                    since,
+                    waiting: Source::Cloud,
+                    delivered: elapsed,
                 };
-                Self::delivery(take.job, local, Source::Local, None)
+                match std::mem::replace(self, trailing) {
+                    Self::Holding { local, .. } => {
+                        Self::delivery(take.job, local, Source::Local, None)
+                    }
+                    _ => Action::Wait,
+                }
             }
             _ => Action::Wait,
         }
@@ -293,6 +310,7 @@ mod tests {
                 source: Source::Local,
                 text: text().unwrap().unwrap(),
                 elapsed,
+                delivered: Duration::ZERO,
             })
         );
         assert_eq!(race.local(TAKE.job, text(), since + elapsed), Action::Wait);
@@ -305,8 +323,9 @@ mod tests {
         let mut race = Race::default();
         race.finish(TAKE, true, since);
         assert_eq!(race.local(TAKE.job, text(), since + elapsed), Action::Wait);
+        let delivered = Duration::from_millis(200);
         assert_eq!(
-            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since + delivered),
             Action::Deliver {
                 job: TAKE.job,
                 source: Source::Cloud,
@@ -316,6 +335,7 @@ mod tests {
                     source: Source::Local,
                     text: text().unwrap().unwrap(),
                     elapsed,
+                    delivered,
                 }),
             }
         );
@@ -386,12 +406,10 @@ mod tests {
     fn early_local_waits_only_until_finish_budget() {
         let since = Instant::now();
         let deadline = since + CLOUD_BUDGET;
+        let ready = Duration::from_millis(100);
         let mut race = Race::default();
         race.finish(TAKE, true, since);
-        assert_eq!(
-            race.local(TAKE.job, text(), since + Duration::from_millis(100)),
-            Action::Wait
-        );
+        assert_eq!(race.local(TAKE.job, text(), since + ready), Action::Wait);
         assert_eq!(race.deadline(), Some(deadline));
         assert_eq!(race.tick(deadline - Duration::from_millis(1)), Action::Wait);
         assert_eq!(race.tick(deadline), received(TAKE, Source::Local, text()));
@@ -403,6 +421,7 @@ mod tests {
                 source: Source::Cloud,
                 text: text().unwrap().unwrap(),
                 elapsed,
+                delivered: ready,
             })
         );
         assert_eq!(
@@ -429,6 +448,7 @@ mod tests {
                     source: Source::Cloud,
                     text: text().unwrap().unwrap(),
                     elapsed: delay,
+                    delivered: delay,
                 })
             );
         }

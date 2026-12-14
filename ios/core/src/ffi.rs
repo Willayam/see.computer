@@ -198,6 +198,7 @@ fn forward_action(sink: Sink, action: Action) {
 fn compare(sink: Sink, comparison: Comparison) {
     let payload = serde_json::json!({
         "ms": comparison.elapsed.as_millis() as u64,
+        "delivered_ms": comparison.delivered.as_millis() as u64,
         "text": comparison.text.as_str(),
     });
     sink.send(

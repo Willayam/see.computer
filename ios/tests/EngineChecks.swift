@@ -43,13 +43,13 @@ enum EngineChecks {
         engine.onDone = { job, _, _ in delivered.append(job) }
         engine.onCompare = { job, source, comparison in
             precondition(delivered.last == job)
-            precondition(comparison.ms == 125 && comparison.text == "fixture")
+            precondition(comparison.ms == 125 && comparison.deliveredMs == 90 && comparison.text == "fixture")
             compared.append(source)
         }
         let events: [(UInt64, UInt64, UInt64)] = [(9, 2, 0), (10, 0, 2)]
         for (job, winner, other) in events {
             stub_emit(Int32(SeeEventDone), job, winner, "fixture")
-            stub_emit(Int32(SeeEventCompare), job, other, #"{"ms":125,"text":"fixture"}"#)
+            stub_emit(Int32(SeeEventCompare), job, other, #"{"ms":125,"delivered_ms":90,"text":"fixture"}"#)
             stub_emit(Int32(SeeEventCompare), job, other, nil)
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))

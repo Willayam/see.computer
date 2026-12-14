@@ -26,7 +26,7 @@
         private var replayResult: [String: Any]?
         private var replayReport: Engine.CloudReport?
         private var replayWinner: ComparisonLog.Delivered?
-        private var replayComparison: (source: Engine.Source, ms: UInt64)?
+        private var replayComparison: (source: Engine.Source, comparison: Engine.Comparison)?
 
         private static var cloudOff: Bool { CommandLine.arguments.contains("-seeCloudBenchOff") }
         private static var cloudRequested: Bool {
@@ -111,7 +111,7 @@
                 let ms = Int(elapsed / 1_000_000)
                 if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.replayWinner = .init(job: job, time: Date(), seconds: Double(self.samples.count) / 16_000,
-                                              source: source, ms: ms, text: text)
+                                              source: source, text: text)
                 }
                 self.replayResult = [
                     "event": "run", "n": self.runs + 1,
@@ -123,7 +123,7 @@
             }
             engine.onCompare = { [weak self] job, source, comparison in
                 guard let self, !Self.cloudOff, job == self.replayJob else { return }
-                self.replayComparison = (source, comparison.ms)
+                self.replayComparison = (source, comparison)
                 if let winner = self.replayWinner, winner.source != source {
                     ComparisonLog.write(winner, other: comparison)
                 }
@@ -181,7 +181,8 @@
             }
             replayResult = nil
             line["loser_engine"] = replayComparison.map { $0.source.rawValue as Any } ?? NSNull()
-            line["loser_ms"] = replayComparison.map { $0.ms as Any } ?? NSNull()
+            line["loser_ms"] = replayComparison.map { $0.comparison.ms as Any } ?? NSNull()
+            line["winner_ms"] = replayComparison.map { $0.comparison.deliveredMs as Any } ?? NSNull()
             line["outcome"] = report.outcome
             line["open_ms"] = report.openMS.map { $0 as Any } ?? NSNull()
             line["ready_ms"] = report.readyMS.map { $0 as Any } ?? NSNull()

@@ -17,7 +17,14 @@ final class Engine {
 
     struct Comparison: Decodable {
         let ms: UInt64
+        /// How long the delivered engine took, without the time its result was held.
+        let deliveredMs: UInt64
         let text: String
+
+        enum CodingKeys: String, CodingKey {
+            case ms, text
+            case deliveredMs = "delivered_ms"
+        }
     }
 
     struct CloudReport: Decodable {
