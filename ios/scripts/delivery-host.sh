@@ -193,13 +193,13 @@ sent_after_final() {
 # The user closes the keyboard mid-take and then sends the message, which the keyboard cannot see.
 # The take stays on offer, and later scenarios say the same words, so it is dropped after.
 closed_sent() {
-    focus plain "clear=1&"; begin && words plain && sleep 1.5 && tell "blur=1" 1 && tell "clear=1" 1 && await take_stopped 6 && await transcript_delivered 20 && sleep 2; events
+    focus plain "clear=1&"; begin && words plain && sleep 1.5 && tell "blur=1" 1 && tell "clear=1" 1 && await take_stopped 36 && await transcript_delivered 20 && sleep 2; events
     verdict closed_sent "$(text plain)" "" take_stopped
     forget; arm
 }
-# The keyboard closes and is back at once. The take goes on.
+# The keyboard closes, as when the user scrolls a chat, and is back 8 seconds later. The take goes on.
 closed_reopened() {
-    focus plain "clear=1&"; begin && words plain && tell "focus=plain" 5
+    focus plain "clear=1&"; begin && words plain && tell "blur=1" 8 && tell "focus=plain" 5
     if saw take_stopped; then echo "FAIL closed_reopened: the take ended"; return 1; fi
     finish && echo "PASS closed_reopened"; forget; arm
 }
@@ -207,7 +207,7 @@ closed_reopened() {
 switched_closed() {
     focus plain "clear=1&"; begin && words plain && ad open com.apple.Preferences && sleep 6
     if saw take_stopped; then echo "FAIL switched_closed: the take ended in the other app"; return 1; fi
-    front $host; showing; tell "blur=1" 1; await take_stopped 6; events
+    front $host; showing; tell "blur=1" 1; await take_stopped 36; events
     if saw take_stopped; then echo "PASS switched_closed"; forget; arm; else echo "FAIL switched_closed: still recording"; return 1; fi
 }
 cancelled() { focus plain "clear=1&set=plain&text=Existing text.&"; begin && words plain && tap "$cancel" && await take_cancelled 10 && sleep 2.5; verdict cancelled "$(text plain)" "Existing text\."; }
@@ -393,7 +393,7 @@ typed_then_offered() {
 }
 closed_dropped() {
     focus plain "clear=1&drops=1&"
-    begin && words plain && tell "blur=1" 5 && await transcript_delivered 20 || return 1
+    begin && words plain && tell "blur=1" 5 && await transcript_delivered 50 || return 1
     saw keyboard_gone && [ -z "$(text plain)" ] || {
         echo "FAIL closed_dropped: expected keyboard_gone and an empty blurred field, got [$(text plain)]"
         return 1
