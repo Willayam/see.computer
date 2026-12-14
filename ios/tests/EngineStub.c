@@ -91,7 +91,7 @@ static void *send_event(void *raw) {
 
 void stub_emit(int32_t kind, uint64_t a, uint64_t b, const char *text) {
   struct event *event = malloc(sizeof *event);
-  *event = (struct event){kind, a, b, strdup(text)};
+  *event = (struct event){kind, a, b, text ? strdup(text) : NULL};
   pthread_t thread;
   pthread_create(&thread, NULL, send_event, event);
   pthread_join(thread, NULL);

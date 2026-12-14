@@ -15,6 +15,18 @@ final class Engine {
         case local, cloud
     }
 
+    struct Comparison: Decodable {
+        let ms: UInt64
+        /// How long the delivered engine took, without the time its result was held.
+        let deliveredMs: UInt64
+        let text: String
+
+        enum CodingKeys: String, CodingKey {
+            case ms, text
+            case deliveredMs = "delivered_ms"
+        }
+    }
+
     struct CloudReport: Decodable {
         let outcome: String
         let openMS: UInt64?
@@ -33,6 +45,7 @@ final class Engine {
 
     var onStage: ((Stage) -> Void)?
     var onDone: ((UInt64, Result<String, EngineFailure>, Source) -> Void)?
+    var onCompare: ((UInt64, Source, Comparison) -> Void)?
     var onCloudReport: ((UInt64, CloudReport) -> Void)?
     /// The number `begin` gave the take, then its words so far.
     var onPreview: ((UInt64, String) -> Void)?
@@ -91,6 +104,11 @@ final class Engine {
                 onDone?(a, .failure(EngineFailure(message: text)), .local)
             } else {
                 onDone?(a, .success(text), b == 2 ? .cloud : .local)
+            }
+        case Int(SeeEventCompare):
+            if (b == 0 || b == 2),
+               let comparison = try? JSONDecoder().decode(Comparison.self, from: Data(text.utf8)) {
+                onCompare?(a, b == 2 ? .cloud : .local, comparison)
             }
         case Int(SeeEventCloudReport):
             if let report = try? JSONDecoder().decode(CloudReport.self, from: Data(text.utf8)) {
