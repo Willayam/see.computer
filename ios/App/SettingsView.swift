@@ -64,7 +64,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Cloud transcription")
                 } footer: {
-                    Text("When this is on, the app sends each take’s audio to AssemblyAI’s EU service while you talk. The speech engine on your iPhone still runs and supplies the words if the cloud is slow or offline.")
+                    Text("When this is on, the app sends each take’s audio to AssemblyAI’s EU service while you talk. The speech engine on your iPhone still runs and supplies the words if the cloud is slow or offline. Your iPhone keeps both results for comparison when both engines return text, and erases the comparisons when you turn this off.")
                 }
 
                 Section {

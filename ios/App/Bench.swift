@@ -25,6 +25,8 @@
         private var replayFinished = DispatchTime.now()
         private var replayResult: [String: Any]?
         private var replayReport: Engine.CloudReport?
+        private var replayWinner: ComparisonLog.Delivered?
+        private var replayComparison: (source: Engine.Source, ms: UInt64)?
 
         private static var cloudOff: Bool { CommandLine.arguments.contains("-seeCloudBenchOff") }
         private static var cloudRequested: Bool {
@@ -104,22 +106,40 @@
             engine.onDone = { [weak self] job, result, source in
                 guard let self, job == self.replayJob else { return }
                 let elapsed = DispatchTime.now().uptimeNanoseconds - self.replayFinished.uptimeNanoseconds
-                let words = try? result.get().split(whereSeparator: \.isWhitespace).count
+                let text = try? result.get()
+                let words = text?.split(whereSeparator: \.isWhitespace).count
+                let ms = Int(elapsed / 1_000_000)
+                if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.replayWinner = .init(job: job, time: Date(), seconds: Double(self.samples.count) / 16_000,
+                                              source: source, ms: ms, text: text)
+                }
                 self.replayResult = [
                     "event": "run", "n": self.runs + 1,
                     "engine": words == nil ? "failure" : source.rawValue,
-                    "finish_ms": elapsed / 1_000_000, "words": words ?? 0,
+                    "finish_ms": ms, "words": words ?? 0,
                     "foreground": UIApplication.shared.applicationState == .active,
                 ]
                 self.recordReplay()
             }
+            engine.onCompare = { [weak self] job, source, comparison in
+                guard let self, !Self.cloudOff, job == self.replayJob else { return }
+                self.replayComparison = (source, comparison.ms)
+                if let winner = self.replayWinner, winner.source != source {
+                    ComparisonLog.write(winner, other: comparison)
+                }
+                self.recordReplay()
+            }
             engine.start(previews: true)
-            engine.setCloud(enabled: !Self.cloudOff, key: CloudKey.load())
+            let key = CloudKey.load()
+            engine.setCloud(enabled: !Self.cloudOff, key: key)
+            if Self.cloudOff || key == nil { ComparisonLog.erase() }
         }
 
         private func replay() {
             replayResult = nil
             replayReport = nil
+            replayWinner = nil
+            replayComparison = nil
             Engine.shared.warm()
             replayTake = Engine.shared.begin()
             replayStarted = .now()
@@ -148,9 +168,20 @@
             }
         }
 
-        private func recordReplay() {
+        private func recordReplay(waitForComparison: Bool = true) {
             guard var line = replayResult, let report = replayReport else { return }
+            if waitForComparison, report.outcome == "text", replayComparison == nil {
+                let job = replayJob
+                // The local engine can fail to return text after a cloud win.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
+                    guard job == replayJob else { return }
+                    recordReplay(waitForComparison: false)
+                }
+                return
+            }
             replayResult = nil
+            line["loser_engine"] = replayComparison.map { $0.source.rawValue as Any } ?? NSNull()
+            line["loser_ms"] = replayComparison.map { $0.ms as Any } ?? NSNull()
             line["outcome"] = report.outcome
             line["open_ms"] = report.openMS.map { $0 as Any } ?? NSNull()
             line["ready_ms"] = report.readyMS.map { $0 as Any } ?? NSNull()
