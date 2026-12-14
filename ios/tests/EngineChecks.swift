@@ -9,6 +9,7 @@ enum EngineChecks {
         precondition(stub_releases() == 1, "Retry releases the previous engine")
         previewsKeepTheirTake(engine)
         cloudEventsKeepTheirSource(engine)
+        comparisonFollowsDone(engine)
         engineHasOneCaller(engine)
         keptAudioComesFirst()
         nothingIsFedAfterTheEnd()
@@ -34,6 +35,25 @@ enum EngineChecks {
         precondition(sources == [.local, .cloud])
         precondition(received?.outcome == "text" && received?.openMS == 18)
         precondition(received?.readyMS == nil && received?.replyMS == 32)
+    }
+
+    static func comparisonFollowsDone(_ engine: Engine) {
+        var delivered: [UInt64] = []
+        var compared: [Engine.Source] = []
+        engine.onDone = { job, _, _ in delivered.append(job) }
+        engine.onCompare = { job, source, comparison in
+            precondition(delivered.last == job)
+            precondition(comparison.ms == 125 && comparison.deliveredMs == 90 && comparison.text == "fixture")
+            compared.append(source)
+        }
+        let events: [(UInt64, UInt64, UInt64)] = [(9, 2, 0), (10, 0, 2)]
+        for (job, winner, other) in events {
+            stub_emit(Int32(SeeEventDone), job, winner, "fixture")
+            stub_emit(Int32(SeeEventCompare), job, other, #"{"ms":125,"delivered_ms":90,"text":"fixture"}"#)
+            stub_emit(Int32(SeeEventCompare), job, other, nil)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        precondition(compared == [.local, .cloud])
     }
 
     /// The engine can finish a preview for a cancelled take after the next take began.

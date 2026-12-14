@@ -69,6 +69,8 @@ final class Session: ObservableObject {
     private var spokenSeconds: Double = 0
     private var takeAudio = CaptureStats()
     private var finishAsked = Date()
+    private var comparesTake = false
+    private var comparisonWinner: ComparisonLog.Delivered?
 
     /// A keyboard that stops pinging has gone: the user left, or it was killed. A host also closes
     /// it when the user scrolls, so the wait is long enough to read and tap the field again.
@@ -98,6 +100,9 @@ final class Session: ObservableObject {
         }
         engine.onDone = { [weak self] job, result, source in
             MainActor.assumeIsolated { self?.finished(job: job, result, source: source) }
+        }
+        engine.onCompare = { [weak self] job, source, comparison in
+            MainActor.assumeIsolated { self?.compared(job: job, source: source, comparison) }
         }
         engine.onPreview = { [weak self] utterance, words in
             MainActor.assumeIsolated { self?.previewed(words, from: utterance) }
@@ -242,6 +247,7 @@ final class Session: ObservableObject {
         guard case .failed = stage else { return }
         Diagnostics.log("engine_retry")
         stageChanged(.waiting)
+        comparisonWinner = nil
         engine.restart(previews: true)
         applyCloudSettings(enabled: cloudEnabled)
     }
@@ -268,6 +274,11 @@ final class Session: ObservableObject {
         cloudEnabled = enabled && hasCloudKey
         UserDefaults.standard.set(cloudEnabled, forKey: Self.cloudEnabledKey)
         engine.setCloud(enabled: cloudEnabled, key: cloudEnabled ? key : nil)
+        if !cloudEnabled {
+            comparesTake = false
+            comparisonWinner = nil
+            ComparisonLog.erase()
+        }
     }
 
     /// A keyboard tap brought the app forward. Arm, then go straight back, unless
@@ -349,6 +360,7 @@ final class Session: ObservableObject {
             settle(problem: "The speech engine stopped.")
             return
         }
+        comparesTake = cloudEnabled
         live = LiveTake(start: start, utterance: utterance)
         let engine = self.engine
         let audio = CaptureStats()
@@ -467,6 +479,7 @@ final class Session: ObservableObject {
             return
         }
         job = 0
+        comparisonWinner = nil
         let engineMs = Int(Date().timeIntervalSince(finishAsked) * 1000)
         switch result {
         case .success(let text):
@@ -498,10 +511,26 @@ final class Session: ObservableObject {
             recent = Array(([History.Entry(at: now, text: trimmed)] + recent).prefix(Self.recentLimit))
             StatsStore.logTake(at: now, seconds: spokenSeconds, text: trimmed)
             stats.refresh()
+            if comparesTake {
+                comparisonWinner = .init(job: finishedJob, time: now, seconds: spokenSeconds,
+                                         source: source, text: text)
+            }
         case .failure(let failure):
             Diagnostics.log("engine_error", ["error": failure.message, "engine_ms": engineMs])
             settle(problem: failure.message)
         }
+    }
+
+    private func compared(job: UInt64, source: Engine.Source, _ comparison: Engine.Comparison) {
+        guard cloudEnabled, let winner = comparisonWinner, winner.job == job,
+              winner.source != source else { return }
+        comparisonWinner = nil
+        ComparisonLog.write(winner, other: comparison)
+        Diagnostics.log("transcript_compare", [
+            "engine": source.rawValue, "engine_ms": comparison.ms,
+            "words": comparison.text.split(whereSeparator: \.isWhitespace).count,
+            "equal": winner.text == comparison.text,
+        ])
     }
 
     /// Every way a take can end comes through here, so none can leave the state
