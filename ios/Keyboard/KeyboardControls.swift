@@ -106,17 +106,17 @@ final class StartBar: UIControl {
         cap.isUserInteractionEnabled = false
         cap.translatesAutoresizingMaskIntoConstraints = false
         addSubview(cap)
-        _ = keyFace(radius: 18, in: cap, usesGlass: true)
+        _ = keyFace(radius: 22, in: cap, usesGlass: true)
         let content = UIStackView(arrangedSubviews: [glyph, label])
         content.alignment = .center
-        content.spacing = 6
+        content.spacing = 7
         content.isUserInteractionEnabled = false
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         glyph.tintColor = Ink.mark
-        glyph.preferredSymbolConfiguration = .init(pointSize: 16, weight: .semibold)
+        glyph.preferredSymbolConfiguration = .init(pointSize: 17, weight: .semibold)
         label.textColor = Ink.mark
-        label.font = .systemFont(ofSize: 16, weight: .semibold)
+        label.font = .systemFont(ofSize: 17, weight: .semibold)
         NSLayoutConstraint.activate([
             cap.leadingAnchor.constraint(equalTo: leadingAnchor),
             cap.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -645,8 +645,9 @@ final class CloseButton: UIControl {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        _ = keyFace(radius: 22, in: self, usesGlass: true, inset: CGSize(width: 2, height: 3))
         glyph.tintColor = Ink.markDim
-        glyph.preferredSymbolConfiguration = .init(pointSize: 15, weight: .bold)
+        glyph.preferredSymbolConfiguration = .init(pointSize: 17, weight: .bold)
         glyph.translatesAutoresizingMaskIntoConstraints = false
         glyph.isUserInteractionEnabled = false
         addSubview(glyph)
