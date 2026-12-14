@@ -36,6 +36,11 @@ SeeEngine *see_engine_start(const char *models, const char *dictionary, bool pre
 void see_engine_release(SeeEngine *engine) { atomic_fetch_add(&releases, 1); }
 int stub_releases(void) { return atomic_load(&releases); }
 
+void see_engine_cloud(SeeEngine *engine, bool enabled, const char *key) {
+  enter();
+  leave();
+}
+
 uint64_t see_engine_begin(SeeEngine *engine) {
   enter();
   uint64_t number = atomic_fetch_add(&utterance, 1) + 1;

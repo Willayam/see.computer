@@ -8,8 +8,10 @@
 typedef struct SeeEngine SeeEngine;
 
 /* Progress carries done and total in a and b. A preview carries the take
- * number from begin in a. Done carries the job number in a and 1 on failure
- * in b. The text is valid for the duration of the callback. */
+ * number from begin in a. Done carries the job number in a and the result
+ * in b (0 local, 1 failure, 2 cloud). CloudReport carries the take number
+ * from begin in a and JSON metadata (outcome and optional timings in ms).
+ * The callback string is valid for the duration of the callback. */
 enum {
   SeeEventDownloading = 0,
   SeeEventLoading = 1,
@@ -18,6 +20,7 @@ enum {
   SeeEventFailed = 4,
   SeeEventPreview = 5,
   SeeEventDone = 6,
+  SeeEventCloudReport = 7,
 };
 
 typedef void (*SeeCallback)(void *context, int32_t kind, uint64_t a, uint64_t b, const char *text);
@@ -27,6 +30,9 @@ typedef void (*SeeCallback)(void *context, int32_t kind, uint64_t a, uint64_t b,
 SeeEngine *see_engine_start(const char *models, const char *dictionary, bool previews,
                             void *context, SeeCallback callback);
 void see_engine_release(SeeEngine *engine);
+
+/* Sets the cloud options for subsequent takes. A non-null key is copied. */
+void see_engine_cloud(SeeEngine *engine, bool enabled, const char *key);
 
 /* One take: begin, any number of feeds, then finish or discard. Samples are
  * 16 kHz mono floats and are copied before the call returns. */

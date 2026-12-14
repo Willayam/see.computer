@@ -3,9 +3,13 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::time::Instant;
 
+use crate::boost::Lexicon;
+use crate::cloud::{self, Cloud, Report, Stream};
 use crate::engine::{Event, Loader, Models, Phase, Worker};
 use crate::mic::Audio16k;
+use crate::race::{Action, Race, Source, Take};
 
 const PROGRESS_DOWNLOADING: i32 = 0;
 const PROGRESS_LOADING: i32 = 1;
@@ -14,11 +18,35 @@ const READY: i32 = 3;
 const FAILED: i32 = 4;
 const PREVIEW: i32 = 5;
 const DONE: i32 = 6;
+const CLOUD_REPORT: i32 = 7;
 
 type Callback = extern "C" fn(*mut c_void, i32, u64, u64, *const c_char);
 
 pub struct SeeEngine {
     worker: Worker,
+    events: mpsc::Sender<Message>,
+    cloud: Cloud,
+    stream: Option<(u64, Stream)>,
+    finishing_cloud: Option<cloud::Cancel>,
+}
+
+enum Message {
+    Engine(Event),
+    Finish(Take, bool, Instant),
+    Cloud(u64, Report),
+    Cancel,
+}
+
+impl From<Event> for Message {
+    fn from(event: Event) -> Self {
+        Self::Engine(event)
+    }
+}
+
+impl From<(u64, Report)> for Message {
+    fn from((utterance, report): (u64, Report)) -> Self {
+        Self::Cloud(utterance, report)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -52,15 +80,19 @@ pub unsafe extern "C" fn see_engine_start(
 ) -> *mut SeeEngine {
     crate::paths::set(owned_path(models), owned_path(dictionary));
     std::env::set_var("SEE_COMPUTER_PREVIEW", if previews { "1" } else { "0" });
-    let (reply, events) = mpsc::channel::<Event>();
-    let worker = Worker::spawn(Loader::Models(Models::default_root()), reply);
+    let (reply, events) = mpsc::channel::<Message>();
+    let worker = Worker::spawn(Loader::Models(Models::default_root()), reply.clone());
     let sink = Sink(callback, context);
     crate::qos::spawn("see-events", crate::qos::Class::Keystroke, move || {
-        for event in events {
-            forward(sink, event);
-        }
+        run_events(sink, events);
     });
-    Box::into_raw(Box::new(SeeEngine { worker }))
+    Box::into_raw(Box::new(SeeEngine {
+        worker,
+        events: reply,
+        cloud: Cloud::with_key(false, Lexicon::default_path(), None),
+        stream: None,
+        finishing_cloud: None,
+    }))
 }
 
 /// # Safety
@@ -72,7 +104,7 @@ pub unsafe extern "C" fn see_engine_release(engine: *mut SeeEngine) {
 
 fn forward(sink: Sink, event: Event) {
     match event {
-        Event::Timing(..) => {}
+        Event::Timing(..) | Event::Done(..) => {}
         Event::Progress(progress) => {
             let kind = match progress.phase {
                 Phase::Downloading | Phase::Offline => PROGRESS_DOWNLOADING,
@@ -84,21 +116,107 @@ fn forward(sink: Sink, event: Event) {
         Event::Ready(Ok(())) => sink.send(READY, 0, 0, ""),
         Event::Ready(Err(error)) => sink.send(FAILED, 0, 0, &error.to_string()),
         Event::Preview(utterance, text) => sink.send(PREVIEW, utterance, 0, &text),
-        Event::Done(job, Ok(transcription)) => {
-            let text = transcription.text.map(|text| text.as_str().to_owned());
-            sink.send(DONE, job.0, 0, text.as_deref().unwrap_or(""));
-        }
-        Event::Done(job, Err(error)) => sink.send(DONE, job.0, 1, &error.to_string()),
     }
+}
+
+fn run_events(sink: Sink, events: mpsc::Receiver<Message>) {
+    use mpsc::RecvTimeoutError::{Disconnected, Timeout};
+
+    let mut race = Race::default();
+    loop {
+        let message = if let Some(deadline) = race.deadline() {
+            events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        } else {
+            events.recv().map_err(|_| Disconnected)
+        };
+        let action = match message {
+            Ok(Message::Finish(take, live, since)) => {
+                race.finish(take, live, since);
+                Action::Wait
+            }
+            Ok(Message::Cancel) => {
+                race.cancel();
+                Action::Wait
+            }
+            Ok(Message::Engine(Event::Done(job, result))) => race.local(
+                job,
+                result.map(|transcription| transcription.text),
+                Instant::now(),
+            ),
+            Ok(Message::Engine(event)) => {
+                forward(sink, event);
+                Action::Wait
+            }
+            Ok(Message::Cloud(utterance, mut report)) => {
+                let action = race.cloud(utterance, &mut report);
+                let metadata = serde_json::json!({
+                    "outcome": report.outcome.label(),
+                    "open_ms": report.open_ms,
+                    "ready_ms": report.ready_ms,
+                    "reply_ms": report.reply_ms,
+                });
+                sink.send(CLOUD_REPORT, utterance, 0, &metadata.to_string());
+                action
+            }
+            Err(Timeout) => race.tick(Instant::now()),
+            Err(Disconnected) => break,
+        };
+        if let Action::Deliver {
+            job,
+            result,
+            source,
+        } = action
+        {
+            match result {
+                Ok(text) => {
+                    let code = match source {
+                        Source::Local => 0,
+                        Source::Cloud => 2,
+                    };
+                    sink.send(
+                        DONE,
+                        job.0,
+                        code,
+                        text.as_ref().map_or("", |text| text.as_str()),
+                    );
+                }
+                Err(error) => sink.send(DONE, job.0, 1, &error.to_string()),
+            }
+        }
+    }
+}
+
+/// # Safety
+/// `engine` came from `see_engine_start`. `key` is null or NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn see_engine_cloud(
+    engine: *mut SeeEngine,
+    enabled: bool,
+    key: *const c_char,
+) {
+    let key = (!key.is_null())
+        .then(|| CStr::from_ptr(key).to_str().ok())
+        .flatten()
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned);
+    (*engine).cloud = Cloud::with_key(enabled, Lexicon::default_path(), key);
 }
 
 /// # Safety
 /// `engine` came from `see_engine_start`.
 #[no_mangle]
 pub unsafe extern "C" fn see_engine_begin(engine: *mut SeeEngine) -> u64 {
+    let engine = &mut *engine;
+    let _ = engine.events.send(Message::Cancel);
+    engine.finishing_cloud = None;
     let (terms, receiver) = mpsc::channel();
     let _ = terms.send(Vec::new());
-    (*engine).worker.begin_context(receiver)
+    let utterance = engine.worker.begin_context(receiver);
+    engine.stream = Some((
+        utterance,
+        engine.cloud.begin(utterance, engine.events.clone()),
+    ));
+    utterance
 }
 
 fn audio(samples: *const f32, count: usize) -> Audio16k {
@@ -116,7 +234,12 @@ pub unsafe extern "C" fn see_engine_feed(
     samples: *const f32,
     count: usize,
 ) {
-    (*engine).worker.feed(audio(samples, count));
+    let engine = &*engine;
+    let audio = audio(samples, count);
+    if let Some((_, stream)) = &engine.stream {
+        stream.feed(&audio);
+    }
+    engine.worker.feed(audio);
 }
 
 /// # Safety
@@ -127,17 +250,35 @@ pub unsafe extern "C" fn see_engine_finish(
     samples: *const f32,
     count: usize,
 ) -> u64 {
-    (*engine)
-        .worker
-        .submit(audio(samples, count))
-        .map_or(0, |job| job.0)
+    let since = Instant::now();
+    let engine = &mut *engine;
+    let Some((utterance, stream)) = engine.stream.take() else {
+        return 0;
+    };
+    let tail = audio(samples, count);
+    let job = engine.worker.next_job_id();
+    let take = Take { job, utterance };
+    // Both workers can reply immediately, so register the race first.
+    let _ = engine
+        .events
+        .send(Message::Finish(take, stream.is_live(), since));
+    engine.finishing_cloud = stream.cancel_on_drop();
+    stream.finish(&tail);
+    if let Err(error) = engine.worker.submit(tail) {
+        let _ = engine.events.send(Event::Done(job, Err(error)).into());
+    }
+    job.0
 }
 
 /// # Safety
 /// `engine` came from `see_engine_start`.
 #[no_mangle]
 pub unsafe extern "C" fn see_engine_discard(engine: *mut SeeEngine) {
-    (*engine).worker.discard();
+    let engine = &mut *engine;
+    let _ = engine.events.send(Message::Cancel);
+    engine.stream = None;
+    engine.finishing_cloud = None;
+    engine.worker.discard();
 }
 
 /// # Safety

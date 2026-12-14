@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io;
+#[cfg(target_os = "macos")]
+use std::io::Read;
 use std::net::TcpStream;
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::process::{Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -26,7 +29,10 @@ const POLL: Duration = Duration::from_millis(5);
 const WRITE: Duration = Duration::from_millis(100);
 const MIN_FRAME: usize = RATE as usize / 50;
 const MAX_FRAME: usize = RATE as usize;
+pub const CLOUD_BUDGET: Duration = Duration::from_millis(300);
+#[cfg(target_os = "macos")]
 pub const SERVICE: &str = "computer.see.cloud";
+#[cfg(target_os = "macos")]
 pub const ACCOUNT: &str = "assemblyai";
 
 #[derive(Clone)]
@@ -35,6 +41,7 @@ pub struct Cloud {
     vocabulary: PathBuf,
     endpoint: Arc<str>,
     key: Arc<OnceLock<Option<String>>>,
+    min_frame: usize,
 }
 
 impl Cloud {
@@ -46,7 +53,17 @@ impl Cloud {
                 .unwrap_or_else(|_| ENDPOINT.into())
                 .into(),
             key: Arc::new(OnceLock::new()),
+            min_frame: MIN_FRAME,
         }
+    }
+
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn with_key(enabled: bool, vocabulary: PathBuf, key: Option<String>) -> Self {
+        let mut cloud = Self::new(Arc::new(AtomicBool::new(enabled)), vocabulary);
+        cloud.key = Arc::new(OnceLock::from(key));
+        // The iPhone mic hands us 43 ms blocks. The API asks for at least 50 ms.
+        cloud.min_frame = RATE as usize / 20;
+        cloud
     }
 
     #[cfg(test)]
@@ -128,7 +145,7 @@ impl Cloud {
         lock(status).open_ms = Some(ms(started.elapsed()));
         // Read during the hold, so no file access sits between the reply and the paste.
         let lexicon = Lexicon::load(self.vocabulary.clone());
-        let outcome = match converse(&mut socket, started, rx, status) {
+        let outcome = match converse(&mut socket, started, rx, status, self.min_frame) {
             Ok(raw) => Text::parse(lexicon.rewrite(&raw))
                 .map_or(Outcome::Missed(Miss::Empty), Outcome::Text),
             Err(miss) => Outcome::Missed(miss),
@@ -190,6 +207,16 @@ fn read_key(deadline: Instant) -> Option<String> {
     if let Some(key) = std::env::var_os("SEE_COMPUTER_CLOUD_KEY") {
         return key.into_string().ok().filter(|key| !key.is_empty());
     }
+    read_keychain(deadline)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_keychain(_: Instant) -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn read_keychain(deadline: Instant) -> Option<String> {
     let key = process_output(
         Process::new("/usr/bin/security").args([
             "find-generic-password",
@@ -205,6 +232,7 @@ fn read_key(deadline: Instant) -> Option<String> {
     (!key.is_empty()).then(|| key.to_owned())
 }
 
+#[cfg(target_os = "macos")]
 fn process_output(command: &mut Process, deadline: Instant) -> Option<String> {
     let mut child = command
         .stdin(Stdio::null())
@@ -266,9 +294,23 @@ pub struct Stream {
     reply: Option<Reply>,
 }
 
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub struct Cancel(Arc<Mutex<Status>>);
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        lock(&self.0).cancelled = true;
+    }
+}
+
 impl Stream {
     pub fn is_live(&self) -> bool {
         self.tx.is_some()
+    }
+
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn cancel_on_drop(&self) -> Option<Cancel> {
+        self.is_live().then(|| Cancel(self.status.clone()))
     }
 
     pub fn feed(&self, audio: &Audio16k) {
@@ -401,6 +443,7 @@ fn converse(
     started: Instant,
     rx: &Receiver<Command>,
     status: &Mutex<Status>,
+    min_frame: usize,
 ) -> Result<String, Miss> {
     let mut ready = false;
     let mut forced = None;
@@ -420,14 +463,14 @@ fn converse(
         } else if ready {
             match rx.try_recv() {
                 Ok(Command::Audio(audio)) => {
-                    if send_audio(socket, &mut samples, &audio, false).is_err() {
+                    if send_audio(socket, &mut samples, &audio, min_frame, false).is_err() {
                         return Err(Miss::Closed);
                     }
                     lock(status).pending -= 1;
                     continue;
                 }
                 Ok(Command::Finish(tail, finished)) => {
-                    if send_audio(socket, &mut samples, &tail, true).is_err()
+                    if send_audio(socket, &mut samples, &tail, min_frame, true).is_err()
                         || socket
                             .send(Message::Text(r#"{"type":"ForceEndpoint"}"#.into()))
                             .is_err()
@@ -494,19 +537,20 @@ fn send_audio(
     socket: &mut Socket,
     samples: &mut Vec<f32>,
     audio: &Audio16k,
+    min_frame: usize,
     tail: bool,
 ) -> tungstenite::Result<()> {
     samples.extend_from_slice(audio.samples());
     let mut sent = 0;
     for frame in samples.chunks(MAX_FRAME) {
-        if frame.len() < MIN_FRAME && !tail {
+        if frame.len() < min_frame && !tail {
             break;
         }
-        let mut pcm = Vec::with_capacity(frame.len().max(MIN_FRAME) * 2);
+        let mut pcm = Vec::with_capacity(frame.len().max(min_frame) * 2);
         for sample in frame {
             pcm.extend_from_slice(&((*sample * 32768.0).round() as i16).to_le_bytes());
         }
-        pcm.resize(pcm.len().max(MIN_FRAME * 2), 0);
+        pcm.resize(pcm.len().max(min_frame * 2), 0);
         socket.send(Message::Binary(pcm.into()))?;
         sent += frame.len();
     }

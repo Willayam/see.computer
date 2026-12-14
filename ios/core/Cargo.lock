@@ -1178,6 +1178,7 @@ dependencies = [
  "parakeet-rs",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tungstenite",
  "ureq",
