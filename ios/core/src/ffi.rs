@@ -9,7 +9,7 @@ use crate::boost::Lexicon;
 use crate::cloud::{Cloud, Report, Stream};
 use crate::engine::{Event, Loader, Models, Phase, Worker};
 use crate::mic::Audio16k;
-use crate::race::{Action, Race, Source, Take};
+use crate::race::{Action, Comparison, Race, Source, Take};
 
 const PROGRESS_DOWNLOADING: i32 = 0;
 const PROGRESS_LOADING: i32 = 1;
@@ -19,6 +19,7 @@ const FAILED: i32 = 4;
 const PREVIEW: i32 = 5;
 const DONE: i32 = 6;
 const CLOUD_REPORT: i32 = 7;
+const COMPARE: i32 = 8;
 
 type Callback = extern "C" fn(*mut c_void, i32, u64, u64, *const c_char);
 
@@ -33,6 +34,7 @@ enum Message {
     Engine(Event),
     Finish(Take, bool, Instant),
     Cloud(u64, Report),
+    Begin,
     Cancel,
 }
 
@@ -132,6 +134,10 @@ fn run_events(sink: Sink, events: mpsc::Receiver<Message>) {
                 race.finish(take, live, since);
                 Action::Wait
             }
+            Ok(Message::Begin) => {
+                race.begin();
+                Action::Wait
+            }
             Ok(Message::Cancel) => {
                 race.cancel();
                 Action::Wait
@@ -146,7 +152,7 @@ fn run_events(sink: Sink, events: mpsc::Receiver<Message>) {
                 Action::Wait
             }
             Ok(Message::Cloud(utterance, mut report)) => {
-                deliver(sink, race.cloud(utterance, &mut report));
+                forward_action(sink, race.cloud(utterance, &mut report, Instant::now()));
                 let metadata = serde_json::json!({
                     "outcome": report.outcome.label(),
                     "open_ms": report.open_ms,
@@ -159,33 +165,53 @@ fn run_events(sink: Sink, events: mpsc::Receiver<Message>) {
             Err(Timeout) => race.tick(Instant::now()),
             Err(Disconnected) => break,
         };
-        deliver(sink, action);
+        forward_action(sink, action);
     }
 }
 
-fn deliver(sink: Sink, action: Action) {
-    let Action::Deliver {
-        job,
-        result,
-        source,
-    } = action
-    else {
-        return;
-    };
-    match result {
-        Ok(text) => {
-            let code = match source {
-                Source::Local => 0,
-                Source::Cloud => 2,
-            };
-            sink.send(
-                DONE,
-                job.0,
-                code,
-                text.as_ref().map_or("", |text| text.as_str()),
-            );
+fn forward_action(sink: Sink, action: Action) {
+    match action {
+        Action::Wait => {}
+        Action::Compare(comparison) => compare(sink, comparison),
+        Action::Deliver {
+            job,
+            result,
+            source,
+            comparison,
+        } => {
+            match result {
+                Ok(text) => sink.send(
+                    DONE,
+                    job.0,
+                    source_code(source),
+                    text.as_ref().map_or("", |text| text.as_str()),
+                ),
+                Err(error) => sink.send(DONE, job.0, 1, &error.to_string()),
+            }
+            if let Some(comparison) = comparison {
+                compare(sink, comparison);
+            }
         }
-        Err(error) => sink.send(DONE, job.0, 1, &error.to_string()),
+    }
+}
+
+fn compare(sink: Sink, comparison: Comparison) {
+    let payload = serde_json::json!({
+        "ms": comparison.elapsed.as_millis() as u64,
+        "text": comparison.text.as_str(),
+    });
+    sink.send(
+        COMPARE,
+        comparison.job.0,
+        source_code(comparison.source),
+        &payload.to_string(),
+    );
+}
+
+fn source_code(source: Source) -> u64 {
+    match source {
+        Source::Local => 0,
+        Source::Cloud => 2,
     }
 }
 
@@ -210,7 +236,7 @@ pub unsafe extern "C" fn see_engine_cloud(
 #[no_mangle]
 pub unsafe extern "C" fn see_engine_begin(engine: *mut SeeEngine) -> u64 {
     let engine = &mut *engine;
-    let _ = engine.events.send(Message::Cancel);
+    let _ = engine.events.send(Message::Begin);
     let (terms, receiver) = mpsc::channel();
     let _ = terms.send(Vec::new());
     let utterance = engine.worker.begin_context(receiver);

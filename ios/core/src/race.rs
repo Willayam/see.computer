@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::cloud::{Miss, Outcome, Report, CLOUD_BUDGET};
 use crate::engine::{EngineError, JobId};
@@ -12,7 +12,7 @@ pub struct Take {
     pub utterance: u64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Local,
     Cloud,
@@ -25,7 +25,17 @@ pub enum Action {
         job: JobId,
         result: LocalResult,
         source: Source,
+        comparison: Option<Comparison>,
     },
+    Compare(Comparison),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Comparison {
+    pub job: JobId,
+    pub source: Source,
+    pub text: Text,
+    pub elapsed: Duration,
 }
 
 #[derive(Default)]
@@ -43,10 +53,22 @@ pub enum Race {
         take: Take,
         since: Instant,
         local: LocalResult,
+        elapsed: Duration,
+    },
+    Trailing {
+        take: Take,
+        since: Instant,
+        waiting: Source,
     },
 }
 
 impl Race {
+    pub fn begin(&mut self) {
+        if !matches!(self, Self::Trailing { .. }) {
+            self.cancel();
+        }
+    }
+
     pub fn finish(&mut self, take: Take, live: bool, since: Instant) {
         *self = if live {
             Self::Both { take, since }
@@ -63,34 +85,104 @@ impl Race {
                         take,
                         since,
                         local: result,
+                        elapsed: now.duration_since(since),
                     };
                     Action::Wait
                 } else {
-                    self.deliver(job, result, Source::Local)
+                    *self = Self::Trailing {
+                        take,
+                        since,
+                        waiting: Source::Cloud,
+                    };
+                    Self::delivery(job, result, Source::Local, None)
                 }
             }
             Self::LocalOnly { job: pending } if pending == job => {
-                self.deliver(job, result, Source::Local)
+                *self = Self::Idle;
+                Self::delivery(job, result, Source::Local, None)
+            }
+            Self::Trailing {
+                take,
+                since,
+                waiting: Source::Local,
+            } if take.job == job => {
+                *self = Self::Idle;
+                match result {
+                    Ok(Some(text)) => Action::Compare(Comparison {
+                        job,
+                        source: Source::Local,
+                        text,
+                        elapsed: now.duration_since(since),
+                    }),
+                    _ => Action::Wait,
+                }
             }
             _ => Action::Wait,
         }
     }
 
-    pub fn cloud(&mut self, utterance: u64, report: &mut Report) -> Action {
+    pub fn cloud(&mut self, utterance: u64, report: &mut Report, now: Instant) -> Action {
         if matches!(&report.outcome, Outcome::Text(text)
             if text.as_str().trim().is_empty() || stray_letter(text.as_str()))
         {
             report.outcome = Outcome::Missed(Miss::Empty);
         }
         let take = match *self {
+            Self::Trailing {
+                take,
+                since,
+                waiting: Source::Cloud,
+            } if take.utterance == utterance => {
+                *self = Self::Idle;
+                return match &report.outcome {
+                    Outcome::Text(text) => Action::Compare(Comparison {
+                        job: take.job,
+                        source: Source::Cloud,
+                        text: text.clone(),
+                        elapsed: now.duration_since(since),
+                    }),
+                    Outcome::Missed(_) => Action::Wait,
+                };
+            }
             Self::Both { take, .. } | Self::Holding { take, .. } if take.utterance == utterance => {
                 take
             }
             _ => return Action::Wait,
         };
         match &report.outcome {
-            Outcome::Text(text) => self.deliver(take.job, Ok(Some(text.clone())), Source::Cloud),
-            Outcome::Missed(_) => self.use_local(take.job),
+            Outcome::Text(text) => {
+                let comparison = match std::mem::take(self) {
+                    Self::Holding {
+                        local: Ok(Some(text)),
+                        elapsed,
+                        ..
+                    } => Some(Comparison {
+                        job: take.job,
+                        source: Source::Local,
+                        text,
+                        elapsed,
+                    }),
+                    Self::Both { since, .. } => {
+                        *self = Self::Trailing {
+                            take,
+                            since,
+                            waiting: Source::Local,
+                        };
+                        None
+                    }
+                    _ => None,
+                };
+                Self::delivery(take.job, Ok(Some(text.clone())), Source::Cloud, comparison)
+            }
+            Outcome::Missed(_) => {
+                match std::mem::replace(self, Self::LocalOnly { job: take.job }) {
+                    Self::Holding { local, .. } => {
+                        *self = Self::Idle;
+                        Self::delivery(take.job, local, Source::Local, None)
+                    }
+                    _ => Action::Wait,
+                }
+            }
         }
     }
 
@@ -104,7 +196,17 @@ impl Race {
     pub fn tick(&mut self, now: Instant) -> Action {
         match *self {
             Self::Holding { take, since, .. } if now >= since + CLOUD_BUDGET => {
-                self.use_local(take.job)
+                let Self::Holding { local, .. } = std::mem::replace(
+                    self,
+                    Self::Trailing {
+                        take,
+                        since,
+                        waiting: Source::Cloud,
+                    },
+                ) else {
+                    unreachable!();
+                };
+                Self::delivery(take.job, local, Source::Local, None)
             }
             _ => Action::Wait,
         }
@@ -114,19 +216,17 @@ impl Race {
         *self = Self::Idle;
     }
 
-    fn use_local(&mut self, job: JobId) -> Action {
-        match std::mem::replace(self, Self::LocalOnly { job }) {
-            Self::Holding { local, .. } => self.deliver(job, local, Source::Local),
-            _ => Action::Wait,
-        }
-    }
-
-    fn deliver(&mut self, job: JobId, result: LocalResult, source: Source) -> Action {
-        *self = Self::Idle;
+    fn delivery(
+        job: JobId,
+        result: LocalResult,
+        source: Source,
+        comparison: Option<Comparison>,
+    ) -> Action {
         Action::Deliver {
             job,
             result,
             source,
+            comparison,
         }
     }
 }
@@ -134,7 +234,6 @@ impl Race {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     const TAKE: Take = Take {
         job: JobId(2),
@@ -171,24 +270,56 @@ mod tests {
             job: take.job,
             source,
             result,
+            comparison: None,
         }
     }
 
     #[test]
-    fn cloud_can_win_before_or_during_the_local_hold() {
+    fn cloud_winning_before_local_compares_when_local_arrives() {
         let since = Instant::now();
-        for hold in [false, true] {
-            let mut race = Race::default();
-            race.finish(TAKE, true, since);
-            if hold {
-                assert_eq!(race.local(TAKE.job, text(), since), Action::Wait);
+        let elapsed = Duration::from_millis(100);
+        let mut race = Race::default();
+        race.finish(TAKE, true, since);
+        assert_eq!(
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
+            received(TAKE, Source::Cloud, text())
+        );
+        race.begin();
+        assert_eq!(race.local(NEXT.job, text(), since + elapsed), Action::Wait);
+        assert_eq!(
+            race.local(TAKE.job, text(), since + elapsed),
+            Action::Compare(Comparison {
+                job: TAKE.job,
+                source: Source::Local,
+                text: text().unwrap().unwrap(),
+                elapsed,
+            })
+        );
+        assert_eq!(race.local(TAKE.job, text(), since + elapsed), Action::Wait);
+    }
+
+    #[test]
+    fn cloud_winning_during_the_local_hold_compares_the_held_result() {
+        let since = Instant::now();
+        let elapsed = Duration::from_millis(100);
+        let mut race = Race::default();
+        race.finish(TAKE, true, since);
+        assert_eq!(race.local(TAKE.job, text(), since + elapsed), Action::Wait);
+        assert_eq!(
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
+            Action::Deliver {
+                job: TAKE.job,
+                source: Source::Cloud,
+                result: text(),
+                comparison: Some(Comparison {
+                    job: TAKE.job,
+                    source: Source::Local,
+                    text: text().unwrap().unwrap(),
+                    elapsed,
+                }),
             }
-            assert_eq!(
-                race.cloud(TAKE.utterance, &mut cloud("zulvex")),
-                received(TAKE, Source::Cloud, text())
-            );
-            assert_eq!(race.local(TAKE.job, text(), since), Action::Wait);
-        }
+        );
+        assert_eq!(race.local(TAKE.job, text(), since + elapsed), Action::Wait);
     }
 
     #[test]
@@ -197,7 +328,7 @@ mod tests {
         let mut race = Race::default();
         race.finish(TAKE, false, since);
         assert_eq!(
-            race.cloud(TAKE.utterance, &mut cloud("zulvex")),
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
             Action::Wait
         );
         assert_eq!(
@@ -212,7 +343,11 @@ mod tests {
         let mut race = Race::default();
         race.finish(TAKE, true, since);
         assert_eq!(
-            race.cloud(TAKE.utterance, &mut report(Outcome::Missed(Miss::NotReady))),
+            race.cloud(
+                TAKE.utterance,
+                &mut report(Outcome::Missed(Miss::NotReady)),
+                since
+            ),
             Action::Wait
         );
         assert_eq!(
@@ -222,7 +357,11 @@ mod tests {
         race.finish(NEXT, true, since);
         assert_eq!(race.local(NEXT.job, text(), since), Action::Wait);
         assert_eq!(
-            race.cloud(NEXT.utterance, &mut report(Outcome::Missed(Miss::Closed))),
+            race.cloud(
+                NEXT.utterance,
+                &mut report(Outcome::Missed(Miss::Closed)),
+                since
+            ),
             received(NEXT, Source::Local, text())
         );
     }
@@ -236,7 +375,7 @@ mod tests {
             assert_eq!(race.local(TAKE.job, text(), since), Action::Wait);
             let mut report = cloud(raw);
             assert_eq!(
-                race.cloud(TAKE.utterance, &mut report),
+                race.cloud(TAKE.utterance, &mut report, since),
                 received(TAKE, Source::Local, text())
             );
             assert_eq!(report.outcome.label(), "empty");
@@ -256,8 +395,18 @@ mod tests {
         assert_eq!(race.deadline(), Some(deadline));
         assert_eq!(race.tick(deadline - Duration::from_millis(1)), Action::Wait);
         assert_eq!(race.tick(deadline), received(TAKE, Source::Local, text()));
+        let elapsed = CLOUD_BUDGET + Duration::from_millis(1);
         assert_eq!(
-            race.cloud(TAKE.utterance, &mut cloud("zulvex")),
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since + elapsed),
+            Action::Compare(Comparison {
+                job: TAKE.job,
+                source: Source::Cloud,
+                text: text().unwrap().unwrap(),
+                elapsed,
+            })
+        );
+        assert_eq!(
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
             Action::Wait
         );
         assert_eq!(race.deadline(), None);
@@ -273,6 +422,58 @@ mod tests {
                 race.local(TAKE.job, text(), since + delay),
                 received(TAKE, Source::Local, text())
             );
+            assert_eq!(
+                race.cloud(TAKE.utterance, &mut cloud("zulvex"), since + delay),
+                Action::Compare(Comparison {
+                    job: TAKE.job,
+                    source: Source::Cloud,
+                    text: text().unwrap().unwrap(),
+                    elapsed: delay,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_missed_trailing_cloud_ends_the_race_without_a_comparison() {
+        let since = Instant::now();
+        let mut race = Race::default();
+        race.finish(TAKE, true, since);
+        assert_eq!(race.local(TAKE.job, text(), since), Action::Wait);
+        assert_eq!(
+            race.tick(since + CLOUD_BUDGET),
+            received(TAKE, Source::Local, text())
+        );
+        assert_eq!(
+            race.cloud(
+                TAKE.utterance,
+                &mut report(Outcome::Missed(Miss::Timeout)),
+                since
+            ),
+            Action::Wait
+        );
+        assert_eq!(
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
+            Action::Wait
+        );
+    }
+
+    #[test]
+    fn finishing_or_cancelling_clears_a_trailing_comparison() {
+        let since = Instant::now();
+        let mut race = Race::default();
+        for finish in [false, true] {
+            race.finish(TAKE, true, since);
+            assert_eq!(
+                race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
+                received(TAKE, Source::Cloud, text())
+            );
+            if finish {
+                race.finish(NEXT, true, since);
+            } else {
+                race.cancel();
+            }
+            assert_eq!(race.local(TAKE.job, text(), since), Action::Wait);
         }
     }
 
@@ -283,7 +484,7 @@ mod tests {
         race.finish(TAKE, true, since);
         assert_eq!(race.local(TAKE.job, fail(), since), Action::Wait);
         assert_eq!(
-            race.cloud(TAKE.utterance, &mut cloud("zulvex")),
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
             received(TAKE, Source::Cloud, text())
         );
         race.finish(NEXT, true, since);
@@ -303,18 +504,18 @@ mod tests {
         race.cancel();
         assert_eq!(race.tick(since + CLOUD_BUDGET), Action::Wait);
         assert_eq!(
-            race.cloud(TAKE.utterance, &mut cloud("zulvex")),
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
             Action::Wait
         );
         assert_eq!(race.local(TAKE.job, text(), since), Action::Wait);
         race.finish(NEXT, true, since);
         assert_eq!(race.local(TAKE.job, text(), since), Action::Wait);
         assert_eq!(
-            race.cloud(TAKE.utterance, &mut cloud("zulvex")),
+            race.cloud(TAKE.utterance, &mut cloud("zulvex"), since),
             Action::Wait
         );
         assert_eq!(
-            race.cloud(NEXT.utterance, &mut cloud("zulvex")),
+            race.cloud(NEXT.utterance, &mut cloud("zulvex"), since),
             received(NEXT, Source::Cloud, text())
         );
     }
