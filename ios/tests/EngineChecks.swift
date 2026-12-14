@@ -8,10 +8,32 @@ enum EngineChecks {
         engine.restart(previews: true)
         precondition(stub_releases() == 1, "Retry releases the previous engine")
         previewsKeepTheirTake(engine)
+        cloudEventsKeepTheirSource(engine)
         engineHasOneCaller(engine)
         keptAudioComesFirst()
         nothingIsFedAfterTheEnd()
         print("Engine checks passed")
+    }
+
+    static func cloudEventsKeepTheirSource(_ engine: Engine) {
+        var sources: [Engine.Source] = []
+        engine.onDone = { _, result, source in
+            precondition((try? result.get())?.count == 6)
+            sources.append(source)
+        }
+        var received: Engine.CloudReport?
+        engine.onCloudReport = { take, report in
+            precondition(take == 23)
+            received = report
+        }
+        stub_emit(Int32(SeeEventDone), 7, 0, "zulvex")
+        stub_emit(Int32(SeeEventDone), 8, 2, "zulvex")
+        stub_emit(Int32(SeeEventCloudReport), 23, 0,
+                  #"{"outcome":"text","open_ms":18,"ready_ms":null,"reply_ms":32}"#)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        precondition(sources == [.local, .cloud])
+        precondition(received?.outcome == "text" && received?.openMS == 18)
+        precondition(received?.readyMS == nil && received?.replyMS == 32)
     }
 
     /// The engine can finish a preview for a cancelled take after the next take began.

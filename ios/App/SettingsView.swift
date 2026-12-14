@@ -9,6 +9,8 @@ struct SettingsView: View {
     @State private var pickingFolder = false
     @State private var termCount = 0
     @State private var connected = DictionaryFolder.isConnected
+    @State private var cloudKey = ""
+    @State private var cloudKeyProblem: String?
     @AppStorage(TypingLanguages.key, store: TypingLanguages.store) private var typingLanguages = TypingLanguages.device
     @AppStorage(TypingLog.key, store: TypingLog.store) private var keepsTypingLog = true
 
@@ -27,7 +29,7 @@ struct SettingsView: View {
                     } header: {
                         Text("Set up the keyboard")
                     } footer: {
-                        Text("In Settings, open Keyboards, turn on see.computer, then turn on Allow Full Access. The keyboard needs it to talk to this app. Audio and text stay on this iPhone.")
+                        Text("In Settings, open Keyboards, turn on see.computer, then turn on Allow Full Access. The keyboard needs it to talk to this app. With Cloud transcription off, your audio and text stay on this iPhone.")
                     }
                 }
 
@@ -35,6 +37,34 @@ struct SettingsView: View {
                     Picker("Keep the mic ready for", selection: $session.readyFor) {
                         ForEach(ReadyFor.allCases) { Text($0.label).tag($0) }
                     }
+                }
+
+                Section {
+                    Toggle("Use cloud transcription", isOn: Binding(
+                        get: { session.cloudEnabled }, set: { session.setCloudEnabled($0) }
+                    ))
+                    .disabled(!session.hasCloudKey)
+                    SecureField(session.hasCloudKey ? "New AssemblyAI key" : "AssemblyAI key", text: $cloudKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button(session.hasCloudKey ? "Replace key" : "Save key") {
+                        cloudKeyProblem = session.saveCloudKey(cloudKey) ? nil : "Couldn’t save the key."
+                        if cloudKeyProblem == nil { cloudKey = "" }
+                    }
+                    .disabled(cloudKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if session.hasCloudKey {
+                        Button("Remove key", role: .destructive) {
+                            cloudKeyProblem = session.removeCloudKey() ? nil : "Couldn’t remove the key."
+                            cloudKey = ""
+                        }
+                    }
+                    if let cloudKeyProblem {
+                        Text(cloudKeyProblem).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Cloud transcription")
+                } footer: {
+                    Text("When this is on, the app sends each take’s audio to AssemblyAI’s EU service while you talk. The speech engine on your iPhone still runs and supplies the words if the cloud is slow or offline.")
                 }
 
                 Section {

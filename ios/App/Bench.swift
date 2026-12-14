@@ -40,7 +40,7 @@
                     break
                 }
             }
-            Engine.shared.onDone = { [weak self] _, result in
+            Engine.shared.onDone = { [weak self] _, result, _ in
                 guard let self else { return }
                 var line: [String: Any] = [
                     "event": "run", "n": self.runs, "wall_ms": ms(since: self.startedAt),
