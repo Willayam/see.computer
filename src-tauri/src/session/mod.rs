@@ -6,13 +6,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crate::clip;
-use crate::cloud;
+use crate::cloud::{self, CLOUD_BUDGET};
 use crate::engine::{self, EngineError, JobId, Progress};
 use crate::mic::{self, Mic};
 use crate::paste;
 use crate::pill::{Activity, Notice, PillEvent};
 use crate::recorder::{self, Recorder};
-use crate::text::Text;
+use crate::text::{stray_letter, Text};
 use crate::trigger;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -213,7 +213,6 @@ pub const MIN_RECORDING: Duration = Duration::from_millis(600);
 /// While Dictating the controller checks the physical key this often, so a
 /// lost key-up event (the classic hold-to-talk failure) cannot strand it.
 pub const RELEASE_POLL: Duration = Duration::from_millis(200);
-pub const CLOUD_BUDGET: Duration = Duration::from_millis(300);
 pub const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// This covers packaging a half-hour recording.
 pub const PACKAGE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -1849,8 +1848,3 @@ impl Trail {
 
 #[cfg(test)]
 mod tests;
-
-fn stray_letter(text: &str) -> bool {
-    let text = text.trim_end_matches(|ch: char| ch.is_ascii_punctuation());
-    text.chars().count() == 1 && text.chars().all(char::is_alphabetic)
-}

@@ -34,6 +34,8 @@ final class Session: ObservableObject {
     @Published private(set) var state = SessionState()
     @Published private(set) var stage: Engine.Stage = .waiting
     @Published private(set) var recent: [History.Entry] = History.recent(limit: recentLimit)
+    @Published private(set) var cloudEnabled = false
+    @Published private(set) var hasCloudKey = false
     /// The app was opened by the keyboard and could not send the user back.
     @Published var showSwipeBack = false
     @Published var readyFor: ReadyFor {
@@ -73,6 +75,7 @@ final class Session: ObservableObject {
     /// A take the user walked away from ends after this, in case they forgot it.
     private static let awayLimit: TimeInterval = 5 * 60
     private static let recentLimit = 30
+    private static let cloudEnabledKey = "cloudTranscription"
 
     init(benching: Bool) {
         readyFor =
@@ -92,13 +95,22 @@ final class Session: ObservableObject {
         engine.onStage = { [weak self] stage in
             MainActor.assumeIsolated { self?.stageChanged(stage) }
         }
-        engine.onDone = { [weak self] job, result in
-            MainActor.assumeIsolated { self?.finished(job: job, result) }
+        engine.onDone = { [weak self] job, result, source in
+            MainActor.assumeIsolated { self?.finished(job: job, result, source: source) }
         }
         engine.onPreview = { [weak self] utterance, words in
             MainActor.assumeIsolated { self?.previewed(words, from: utterance) }
         }
+        engine.onCloudReport = { utterance, report in
+            Diagnostics.log("cloud_report", [
+                "take": utterance, "outcome": report.outcome,
+                "open_ms": report.openMS.map { String($0) } ?? "",
+                "ready_ms": report.readyMS.map { String($0) } ?? "",
+                "reply_ms": report.replyMS.map { String($0) } ?? "",
+            ])
+        }
         engine.start(previews: true)
+        applyCloudSettings(enabled: UserDefaults.standard.bool(forKey: Self.cloudEnabledKey))
 
         Signals.observe(.ping) { [weak self] in
             Signals.post(.pong)
@@ -230,6 +242,31 @@ final class Session: ObservableObject {
         Diagnostics.log("engine_retry")
         stageChanged(.waiting)
         engine.restart(previews: true)
+        applyCloudSettings(enabled: cloudEnabled)
+    }
+
+    func setCloudEnabled(_ enabled: Bool) {
+        applyCloudSettings(enabled: enabled)
+    }
+
+    func saveCloudKey(_ key: String) -> Bool {
+        guard CloudKey.save(key) else { return false }
+        applyCloudSettings(enabled: cloudEnabled)
+        return true
+    }
+
+    func removeCloudKey() -> Bool {
+        guard CloudKey.remove() else { return false }
+        applyCloudSettings(enabled: false)
+        return true
+    }
+
+    private func applyCloudSettings(enabled: Bool) {
+        let key = CloudKey.load()
+        hasCloudKey = key != nil
+        cloudEnabled = enabled && hasCloudKey
+        UserDefaults.standard.set(cloudEnabled, forKey: Self.cloudEnabledKey)
+        engine.setCloud(enabled: cloudEnabled, key: cloudEnabled ? key : nil)
     }
 
     /// A keyboard tap brought the app forward. Arm, then go straight back, unless
@@ -421,7 +458,9 @@ final class Session: ObservableObject {
         settle(problem: nil)
     }
 
-    private func finished(job finishedJob: UInt64, _ result: Result<String, EngineFailure>) {
+    private func finished(
+        job finishedJob: UInt64, _ result: Result<String, EngineFailure>, source: Engine.Source
+    ) {
         guard finishedJob == job else {
             Diagnostics.log("transcript_stale", ["job": finishedJob, "current": job])
             return
@@ -441,7 +480,10 @@ final class Session: ObservableObject {
             }
             Diagnostics.log(
                 "transcript_delivered",
-                ["words": trimmed.split(whereSeparator: \.isWhitespace).count, "chars": trimmed.count, "engine_ms": engineMs])
+                [
+                    "words": trimmed.split(whereSeparator: \.isWhitespace).count,
+                    "chars": trimmed.count, "engine_ms": engineMs, "engine": source.rawValue,
+                ])
             let now = Date()
             let take = Take(
                 id: Int64(now.timeIntervalSince1970 * 1000), text: trimmed, finished: now,

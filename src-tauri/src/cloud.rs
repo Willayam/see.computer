@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io;
+#[cfg(target_os = "macos")]
+use std::io::Read;
 use std::net::TcpStream;
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::process::{Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,9 +27,13 @@ const REPLY: Duration = Duration::from_secs(3);
 const CONNECT: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(5);
 const WRITE: Duration = Duration::from_millis(100);
-const MIN_FRAME: usize = RATE as usize / 50;
+// The service asks for frames of 50 ms to 1 s. The iPhone's microphone hands over 43 ms blocks.
+const MIN_FRAME: usize = RATE as usize / 20;
 const MAX_FRAME: usize = RATE as usize;
+pub const CLOUD_BUDGET: Duration = Duration::from_millis(300);
+#[cfg(target_os = "macos")]
 pub const SERVICE: &str = "computer.see.cloud";
+#[cfg(target_os = "macos")]
 pub const ACCOUNT: &str = "assemblyai";
 
 #[derive(Clone)]
@@ -47,6 +54,13 @@ impl Cloud {
                 .into(),
             key: Arc::new(OnceLock::new()),
         }
+    }
+
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn with_key(enabled: bool, vocabulary: PathBuf, key: Option<String>) -> Self {
+        let mut cloud = Self::new(Arc::new(AtomicBool::new(enabled)), vocabulary);
+        cloud.key = Arc::new(OnceLock::from(key));
+        cloud
     }
 
     #[cfg(test)]
@@ -190,6 +204,16 @@ fn read_key(deadline: Instant) -> Option<String> {
     if let Some(key) = std::env::var_os("SEE_COMPUTER_CLOUD_KEY") {
         return key.into_string().ok().filter(|key| !key.is_empty());
     }
+    read_keychain(deadline)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_keychain(_: Instant) -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn read_keychain(deadline: Instant) -> Option<String> {
     let key = process_output(
         Process::new("/usr/bin/security").args([
             "find-generic-password",
@@ -205,6 +229,7 @@ fn read_key(deadline: Instant) -> Option<String> {
     (!key.is_empty()).then(|| key.to_owned())
 }
 
+#[cfg(target_os = "macos")]
 fn process_output(command: &mut Process, deadline: Instant) -> Option<String> {
     let mut child = command
         .stdin(Stdio::null())
@@ -515,4 +540,5 @@ fn send_audio(
 }
 
 #[cfg(test)]
+#[path = "cloud/tests.rs"]
 mod tests;
