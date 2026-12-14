@@ -255,17 +255,24 @@ switch_after_three_sentences() {
 # Stop before the words committed on leaving can be marked again on return.
 stopped_after_erase() { with_long_input stop_during_erase; }
 stop_during_erase() {
-    # The erase usually starts 1.15 s after keyboard_shown. On this rig the
-    # tap command took about 750 ms to log stop_sent. Try other offsets for
-    # simulators where the command takes more or less time.
-    for delay_ms in 550 750 950 350; do
+    # The draft is erased around +1150 ms and marked again around +1450 ms.
+    # Press takes 430 to 990 ms to reach the keyboard, and stop_sent takes
+    # another 30 to 70 ms. Try offsets around +700 ms first, then cover
+    # faster and slower presses.
+    for delay_ms in 700 800 600 850 500 350; do
         focus plain "clear=1&commits=1&"
         begin && words plain 125 && ad open com.apple.Preferences || return 1
         sleep 8
         note
-        ad open "$host" || return 1
-        wait_for_erase_tap "$delay_ms" || return 1
-        tap "$dictate" || return 1
+        # Open sets the tap target. Skip the first-screen wait and snapshot
+        # because keyboard_shown already tells us when to schedule Done.
+        ad open "$host" --no-snapshot --no-post-gesture-stabilization &
+        reopen=$!
+        if ! wait_for_erase_tap "$delay_ms" || ! tap "$dictate"; then
+            wait "$reopen" || true
+            return 1
+        fi
+        wait "$reopen" || return 1
         await stop_sent 5 && await transcript_delivered 30 || return 1
         sleep 2
         since | awk -F'\t' '$3 ~ /^(keyboard_shown|draft_erased|stop_sent|inserted|unplaced)$/ { print "   " $0 }'
