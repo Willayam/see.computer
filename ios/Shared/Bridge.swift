@@ -32,6 +32,10 @@ struct SessionState: Equatable {
     mutating func dropExpired(at now: Date) {
         takes.removeAll { now.timeIntervalSince($0.finished) >= Bridge.returnWindow }
     }
+
+    /// The tap that began the newest take, whether or not it left a transcript. An app that
+    /// was killed since has only its finished takes to go by.
+    var latestStart: UUID? { start?.id ?? takes.last?.start?.id }
 }
 
 extension SessionState: Codable {
@@ -305,10 +309,15 @@ enum HostContext {
     static func reply(to text: String, before: String?, after: String?, now: String?, nowAfter: String?,
                       hasText: Bool) -> Reply {
         guard !text.isEmpty, form(after) == form(nowAfter) else { return .uncertain }
-        let prior = form(before), reported = form(now)
-        if hasText, reported == form(prior + text) { return .placed }
+        let prior = form(before), reported = form(now), whole = form(prior + text)
+        if hasText, reported == whole { return .placed }
         if reported.isEmpty { return prior.isEmpty && !hasText ? .refused : .uncertain }
-        guard reported == prior else { return .uncertain }
+        guard reported == prior else {
+            // After a long take the host reports only its last sentence or two. The take's end
+            // there, where the earlier text did not end the same way, is the take.
+            let showsEnd = whole.hasSuffix(reported) || reported.hasSuffix(whole)
+            return hasText && showsEnd && !prior.hasSuffix(reported) ? .placed : .uncertain
+        }
         let words = form(text).drop(while: \.isWhitespace)
         return reported.hasSuffix(words) || words.contains(reported) ? .uncertain : .refused
     }
@@ -340,6 +349,8 @@ struct Ledger: Codable, Equatable {
         var standing: Standing?
         /// The identifier of the field the take was typed into, kept once the draft is gone.
         var field: UUID?
+        /// The words the keyboard deleted from `field` to mark them again, until it has.
+        var erased: Draft?
 
         /// The identifier the take's field has now, where the keyboard has put words or
         /// seen an edit there since the tap.
@@ -397,6 +408,15 @@ struct Ledger: Codable, Equatable {
         !entries.contains { $0.id != id && $0.home == field }
     }
 
+    /// Whether a take with no words in the field is typed at the caret: where it started, or
+    /// in the field the keyboard took its words back from, once they are gone from there.
+    func typesWhole(_ start: DictationStart, at current: DictationTarget, before: String?) -> Bool {
+        if start.target.matches(current) { return true }
+        guard let entry = self[start.id], let erased = entry.erased, entry.draft == nil, entry.edit == nil,
+              entry.field == current.field, current.selected == nil else { return false }
+        return !erased.canErase(before: before)
+    }
+
     func resultAfterRestart(_ take: Take, at field: DictationTarget, before: String?) -> Standing {
         guard let start = take.start, let entry = self[start.id], entry.standing == .sent,
               (entry.home ?? start.target.field) == field.field, entry.edit == nil,
@@ -424,20 +444,22 @@ struct Ledger: Codable, Equatable {
         let label: String
     }
 
-    func offer(for take: Take, in field: UUID, at now: Date = Date()) -> Offer? {
+    /// `atStart`: the field reads as it did at the tap, so it holds none of the take's words.
+    /// `earlier`: a newer take has begun since. The row has one button, so the offer says so.
+    func offer(for take: Take, in field: UUID, at now: Date = Date(), atStart: Bool = false,
+               earlier: Bool = false) -> Offer? {
         guard let start = take.start, now.timeIntervalSince(take.finished) < Bridge.returnWindow,
               let entry = self[start.id] else { return nil }
+        let copy = Offer(take: take, words: take.text, action: .copy,
+                         label: earlier ? "Copy earlier dictation" : "Copy dictation")
         let waitingForDraft = take.sent != true && entry.standing == nil && entry.draft != nil && entry.home != field
-        if entry.standing == .unconfirmed || waitingForDraft {
-            return Offer(take: take, words: take.text, action: .copy, label: "Copy dictation")
-        }
-        guard take.sent != true, entry.standing == .offered else { return nil }
-        if let edit = entry.edit, edit.kept?.isEmpty != true {
-            return Offer(take: take, words: take.text, action: .copy, label: "Copy dictation")
-        }
+        if entry.standing == .unconfirmed || (waitingForDraft && !atStart) { return copy }
+        guard take.sent != true, entry.standing == .offered || waitingForDraft else { return nil }
+        if let edit = entry.edit, edit.kept?.isEmpty != true { return copy }
         let words = Transcript.rest(of: take.text, after: entry.edit?.kept ?? "")
         guard !words.isEmpty else { return nil }
-        let label = start.target.field == field ? "Insert “\(words)”" : "Insert dictation"
+        let label = start.target.field == field ? "Insert “\(words)”"
+            : earlier ? "Insert earlier dictation" : "Insert dictation"
         return Offer(take: take, words: words, action: .insert, label: label)
     }
 
@@ -589,7 +611,10 @@ enum Signals {
 
     /// Call on the main thread. The handler runs on the main thread.
     static func observe(_ signal: Signal, _ handler: @escaping () -> Void) {
-        handlers[signal.name as String] = handler
+        // The keyboard observes again each time it shows. A second registration would call
+        // the handler twice for every signal.
+        let isObserved = handlers.updateValue(handler, forKey: signal.name as String) != nil
+        guard !isObserved else { return }
         CFNotificationCenterAddObserver(
             center, nil,
             { _, _, name, _, _ in

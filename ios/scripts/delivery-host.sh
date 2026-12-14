@@ -20,6 +20,7 @@
 # Taps on the keyboard go by position. The defaults fit a 402 pt wide iPhone. For another
 # screen set DICTATE, CANCEL, STRIP, LETTER, MIC (the app's mic button) and INPUT (the web
 # page's field) to "x y".
+# Set DELIVERY_SCREENSHOTS to a directory to capture the copy confirmations in copy_twice.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -172,6 +173,23 @@ sent_midtake() {
     focus plain "clear=1&"; begin && words plain && sleep 1.5 && tell "clear=1" 1 && await transcript_delivered 20 && sleep 2; events
     verdict sent_midtake "$(text plain)" "" sent_seen
 }
+# Send as the host commits the final mark, before it reports the field back.
+sent_after_final() {
+    focus plain "clear=1&sendOnUnmark=1&"
+    host_mark=0
+    if [ -f "$fields/history.tsv" ]; then host_mark=$(wc -l < "$fields/history.tsv"); fi
+    begin && words plain && sleep 2 && finish || return 1
+    sent=$(tail -n +$((host_mark + 1)) "$fields/history.tsv" | grep 'plain send-final' || true)
+    printf '   %s\n' "$sent"
+    since | awk -F'\t' '$3 ~ /^(inserted|placed|unconfirmed|mark_refused|sent_after_final)$/ { print "   " $0 }'
+    if [ -n "$sent" ] && [ -z "$(text plain)" ] && saw sent_after_final &&
+        ! since | awk -F'\t' '$3 == "inserted" && $4 ~ /(^| )how=plain_after_refusal( |$)/ { found=1 } END { exit !found }'; then
+        echo "PASS sent_after_final: field []"
+    else
+        echo "FAIL sent_after_final: field [$(text plain)], expected an empty field and sent_after_final without a plain retry"
+        return 1
+    fi
+}
 # The user closes the keyboard mid-take and then sends the message, which the keyboard cannot see.
 # The take stays on offer, and later scenarios say the same words, so it is dropped after.
 closed_sent() {
@@ -214,17 +232,18 @@ overlapped() {
 }
 # The host commits the live words as the user switches apps and reports only the last
 # sentence. The user talks on in the other app, and the whole take is in the field once.
-switched_commits() {
+with_long_input() {
     input_wav="$(xcrun simctl get_app_container "$udid" $app data)/Documents/test-input.wav"
     say -v Samantha -o "$build/long.aiff" "I went to the store this morning. [[slnc 700]] The weather was very cold and it was raining. [[slnc 700]] After that I walked home and made a cup of coffee. [[slnc 6000]] Then my brother called about the train."
     afconvert -f WAVE -d LEI16@16000 -c 1 "$build/long.aiff" "$input_wav"
     arm
     status=0
-    switch_after_three_sentences || status=1
+    "$@" || status=1
     cp "$root/../fixtures/en.wav" "$input_wav"
     arm
     return $status
 }
+switched_commits() { with_long_input switch_after_three_sentences; }
 switch_after_three_sentences() {
     focus plain "clear=1&commits=1&"; begin && words plain 125 && ad open com.apple.Preferences || return 1
     sleep 8
@@ -232,6 +251,165 @@ switch_after_three_sentences() {
     front $host; showing; sleep 2; finish; events
     newest_take | grep -q train || { echo "FAIL switched_commits: nothing was heard in the other app"; return 1; }
     same switched_commits "$(text plain)" "$(newest_take)"
+}
+# Stop before the words committed on leaving can be marked again on return.
+stopped_after_erase() { with_long_input stop_during_erase; }
+stop_during_erase() {
+    # The draft is erased around +1150 ms and marked again around +1450 ms.
+    # Press takes 430 to 990 ms to reach the keyboard, and stop_sent takes
+    # another 30 to 70 ms. Try offsets around +700 ms first, then cover
+    # faster and slower presses.
+    for delay_ms in 700 800 600 850 500 350; do
+        focus plain "clear=1&commits=1&"
+        begin && words plain 125 && ad open com.apple.Preferences || return 1
+        sleep 8
+        note
+        # Open sets the tap target. Skip the first-screen wait and snapshot
+        # because keyboard_shown already tells us when to schedule Done.
+        ad open "$host" --no-snapshot --no-post-gesture-stabilization &
+        reopen=$!
+        if ! wait_for_erase_tap "$delay_ms" || ! tap "$dictate"; then
+            wait "$reopen" || true
+            return 1
+        fi
+        wait "$reopen" || return 1
+        await stop_sent 5 && await transcript_delivered 30 || return 1
+        sleep 2
+        since | awk -F'\t' '$3 ~ /^(keyboard_shown|draft_erased|stop_sent|inserted|unplaced)$/ { print "   " $0 }'
+
+        erased_at=$(since | awk -F'\t' '$3 == "draft_erased" { print $1; exit }')
+        stopped_at=$(since | awk -F'\t' '$3 == "stop_sent" { print $1; exit }')
+        remarked_at=$(awk -F'\t' -v erased="$erased_at" '$1 >= erased && $2 ~ /^plain mark\([1-9]/ { print $1; exit }' "$fields/history.tsv")
+        if [ -z "$erased_at" ] || [ "$stopped_at" -le "$erased_at" ] ||
+            { [ -n "$remarked_at" ] && [ "$stopped_at" -ge "$remarked_at" ]; }; then
+            echo "   missed the erase window (tap at +${delay_ms}ms, next mark ${remarked_at:-none})"
+            continue
+        fi
+
+        took=$(newest_take)
+        field=$(text plain)
+        if [ -n "$took" ] && [ "$field" = "$took" ] &&
+            since | awk -F'\t' -v stop="$stopped_at" '
+                $1 >= stop && $3 == "inserted" && $4 ~ /(^| )how=plain( |$)/ { found=1 }
+                END { exit !found }'; then
+            echo "PASS stopped_after_erase: [$field]"
+            return 0
+        fi
+        echo "FAIL stopped_after_erase: field [$field], expected a plain insert of [$took]"
+        return 1
+    done
+    echo "FAIL stopped_after_erase: all attempts missed the erase window"
+    return 1
+}
+wait_for_erase_tap() {
+    python3 - "$log" "$mark" "$1" <<'PY'
+import sys
+import time
+
+path, mark, delay_ms = sys.argv[1:]
+deadline = time.monotonic() + 8
+with open(path) as log:
+    for _ in range(int(mark)):
+        next(log)
+    while time.monotonic() < deadline:
+        entry = log.readline().split("\t", 3)
+        if len(entry) == 4 and entry[2] == "keyboard_shown":
+            tap_at = (int(entry[0]) + int(delay_ms)) / 1000
+            time.sleep(max(0, tap_at - time.time()))
+            break
+        if entry == [""]:
+            time.sleep(0.02)
+    else:
+        sys.exit("   never saw keyboard_shown on return")
+PY
+}
+
+long_tail() { with_long_input finish_long_take; }
+finish_long_take() {
+    focus plain "clear=1&commits=1&"
+    begin && words plain 125 && sleep 12 && finish || return 1
+    took="$(newest_take)"
+    field="$(text plain)"
+    since | awk -F'\t' '$3 ~ /^(inserted|placed|placing_uncertain|unconfirmed)$/ { print "   " $3, $4 }'
+    if [ "$field" = "$took" ] && echo "$took" | grep -Eq 'store.+raining.+coffee.+train' &&
+        saw placed && ! saw unconfirmed; then
+        echo "PASS long_tail: [$field]"
+    else
+        echo "FAIL long_tail: field [$field], expected whole take [$took] and placed without unconfirmed"
+        return 1
+    fi
+}
+copy_twice() {
+    focus noop "clear=1&"
+    begin && sleep 6 && finish && saw transcript_delivered || return 1
+    begin && sleep 6 && finish && saw transcript_delivered || return 1
+    note
+    # iOS tap dispatch adds about 300 ms to the delay between repeat presses.
+    ad press $strip --count 2 --interval-ms 400 || return 1
+    if [ -n "${DELIVERY_SCREENSHOTS:-}" ]; then
+        ad screenshot "$DELIVERY_SCREENSHOTS/copied.png" --no-stabilize
+        sleep 2
+        ad screenshot "$DELIVERY_SCREENSHOTS/copy-earlier-dictation.png"
+    fi
+    sleep 1
+    copies="$(since | awk -F'\t' '$3 == "dictation_copied" { print $4 }')"
+    printf '   dictation_copied: %s\n' "$copies"
+    if [ "$(printf '%s\n' "$copies" | awk 'NF { n++ } END { print n+0 }')" -eq 1 ] &&
+        echo "$copies" | grep -Eq '(^| )newest=yes( |$)' && [ -z "$(text noop)" ]; then
+        echo "PASS copy_twice: one copy, from the newest take; field []"
+    else
+        echo "FAIL copy_twice: expected one copy from the newest take; field [$(text noop)]"
+        return 1
+    fi
+}
+# Typing sets aside take A. A longer take B should still get its own copy action.
+typed_then_offered() {
+    focus noop "clear=1&"
+    begin && sleep 2.5 && finish && saw transcript_delivered || return 1
+    take_a=$(newest_take)
+    host_mark=$(wc -l < "$fields/history.tsv")
+    tap "$letter" || return 1
+    typed=$(tail -n +$((host_mark + 1)) "$fields/history.tsv" | grep 'noop insert-ignored(1)' || true)
+    printf '   %s\n' "$typed"
+    begin && sleep 6 && finish && saw transcript_delivered || return 1
+    take_b=$(newest_take)
+    since | awk -F'\t' '$3 ~ /^(transcript_delivered|mark_refused|unconfirmed)$/ { print "   " $0 }'
+    chars=$(python3 -c 'import sys; print(len(sys.argv[1]))' "$take_b")
+    note; tap "$strip" || return 1
+    await dictation_copied 5 || true
+    copies=$(since | awk -F'\t' '$3 == "dictation_copied" { print $4 }')
+    printf '   dictation_copied: %s\n' "${copies:-none}"
+    if [ -n "$typed" ] && [ -n "$take_a" ] && [ -n "$take_b" ] && [ "$take_a" != "$take_b" ] &&
+        printf '%s\n' "$copies" | awk -v chars="$chars" '
+            NF { n++ }
+            $0 ~ ("(^| )chars=" chars "( |$)") && /(^| )newest=yes( |$)/ { matched++ }
+            END { exit !(n == 1 && matched == 1) }' &&
+        [ "$(xcrun simctl pbpaste "$udid")" = "$take_b" ]; then
+        echo "PASS typed_then_offered: copied take B ($chars chars)"
+    else
+        echo "FAIL typed_then_offered: expected one copy of take B ($chars chars)"
+        return 1
+    fi
+}
+closed_dropped() {
+    focus plain "clear=1&drops=1&"
+    begin && words plain && tell "blur=1" 5 && await transcript_delivered 20 || return 1
+    saw keyboard_gone && [ -z "$(text plain)" ] || {
+        echo "FAIL closed_dropped: expected keyboard_gone and an empty blurred field, got [$(text plain)]"
+        return 1
+    }
+    tell "focus=plain" 2
+    tap "$strip"; sleep 2
+    took="$(newest_take)"
+    field="$(text plain)"
+    since | awk -F'\t' '$3 ~ /^(keyboard_gone|take_stopped|transcript_delivered|inserted|dictation_copied)$/ { print "   " $3, $4 }'
+    if [ -n "$took" ] && [ "$field" = "$took" ] &&
+        since | awk -F'\t' '$3 == "inserted" && $4 ~ /(^| )how=hand( |$)/ { found=1 } END { exit !found }'; then
+        echo "PASS closed_dropped: [$field]"
+    else
+        echo "FAIL closed_dropped: field [$field], expected hand insert of [$took]"
+        return 1
+    fi
 }
 # The same for a field that holds no words when the user leaves.
 switched_empty() {
@@ -296,14 +474,14 @@ reopened() {
     note; shown=$(grep -c keyboard_shown "$log"); tell "clear=1&set=plain&text=$1&focus=plain" 0.5; showing; sleep 5; events
 }
 
-all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits switched_empty restarted legacy unanswered"
+all="plain_empty plain_text single_text nomark_empty nomark_text noop_copy partial_copy typed_midtake sent_midtake closed_sent closed_reopened switched_closed cancelled offered dismissed reoffered returned overlapped away switched_commits stopped_after_erase switched_empty restarted legacy unanswered long_tail copy_twice closed_dropped sent_after_final typed_then_offered"
 case "${1:-}" in
     setup) udid="${2:?Pass the simulator UDID}"; setup ;;
     scenarios) echo "$all" | tr ' ' '\n' ;;
     run)
         udid="${2:?Pass the simulator UDID}"
         shift 2
-        dictate="${DICTATE:-336 563}" cancel="${CANCEL:-256 563}" strip="${STRIP:-110 563}" letter="${LETTER:-21 662}"
+        dictate="${DICTATE:-330 556}" cancel="${CANCEL:-238 556}" strip="${STRIP:-107 556}" letter="${LETTER:-21 662}"
         mic="${MIC:-38 84}" input="${INPUT:-199 90}" port="${PORT:-8731}" fails=0 told=0
         places
         # Safari needs a page to type into. The server lives as long as this run.
