@@ -84,13 +84,18 @@ private struct Bars: View {
 /// Counts up on its own, so the app does not have to update it every second.
 private struct Clock: View {
     let state: TakeActivity.ContentState
+    var expandsTimer = false
 
     var body: some View {
         if state.phase == .recording, let since = state.since {
-            Text(since, style: .timer)
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
-                .frame(maxWidth: 52, alignment: .trailing)
+            let timer = Text(since, style: .timer).monospacedDigit()
+            if expandsTimer {
+                timer.lineLimit(1)
+            } else {
+                timer
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 52, alignment: .trailing)
+            }
         } else {
             Text(state.phase == .writing ? "Writing" : "Ready")
                 .foregroundStyle(.secondary)
@@ -123,12 +128,15 @@ private struct Action: View {
 }
 
 private struct LockScreen: View {
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     let state: TakeActivity.ContentState
 
     var body: some View {
         HStack(spacing: 12) {
             Mark(state: state, height: 26).font(.title2)
-            Clock(state: state).font(.title3.weight(.semibold))
+            // In reduced luminance, SwiftUI spells out the elapsed minutes.
+            Clock(state: state, expandsTimer: isLuminanceReduced)
+                .font(.title3.weight(.semibold))
             Spacer()
             Action(phase: state.phase).fixedSize()
         }
