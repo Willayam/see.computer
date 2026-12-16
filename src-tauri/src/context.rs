@@ -105,9 +105,7 @@ pub fn begin(
     let (tx, rx) = mpsc::channel();
     let (accepted, take) = mpsc::channel();
     let cache = enabled("SEE_COMPUTER_DAYBOOK_CONTEXT").then(daybook_cache);
-    crate::qos::spawn("see-screen-context", crate::qos::Class::Upkeep, move || {
-        let snapshot = crate::snapshot::Snapshot::capture();
-        let text = snapshot.as_ref().map(crate::snapshot::Snapshot::render);
+    crate::qos::spawn("see-screen-context", crate::qos::Class::Engine, move || {
         let daybook = cache
             .map(|cache| {
                 cache
@@ -116,7 +114,19 @@ pub fn begin(
                     .clone()
             })
             .unwrap_or_default();
-        let _ = tx.send(from_screen(text.as_deref().unwrap_or_default(), &daybook));
+        let mut sent_early = false;
+        let snapshot = crate::snapshot::Snapshot::capture_incremental(|early| {
+            sent_early = true;
+            let _ = tx.send(from_screen(&early.render(), &daybook));
+        });
+        let text = snapshot.as_ref().map(crate::snapshot::Snapshot::render);
+        let has_ocr = snapshot
+            .as_ref()
+            .is_some_and(|s| s.displays.iter().any(|d| !d.trim().is_empty()));
+        if !sent_early || has_ocr {
+            let _ = tx.send(from_screen(text.as_deref().unwrap_or_default(), &daybook));
+        }
+        drop(tx);
         if let Some(text) = text {
             // The ledger gets the audio first and can reject an already-pruned take.
             if let Ok(id) = take.recv() {

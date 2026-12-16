@@ -316,7 +316,7 @@ impl Worker {
                     })
                 }
                 #[cfg(test)]
-                Loader::Canned(text) => Ok(Box::new(Canned(text))),
+                Loader::Canned(text) => Ok(Box::new(Canned(text, Vec::new()))),
             };
             let mut engine = match loaded {
                 Ok(engine) => {
@@ -342,13 +342,23 @@ impl Worker {
                     },
                 };
                 if let Some(receiver) = &context {
-                    if let Ok(terms) = receiver.try_recv() {
+                    let mut latest = None;
+                    loop {
+                        match receiver.try_recv() {
+                            Ok(terms) => latest = Some(terms),
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => {
+                                context = None;
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(terms) = latest {
                         engine.set_context(&terms);
                         *used
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) =
                             engine.context_terms();
-                        context = None;
                     }
                 }
                 match job {
@@ -445,10 +455,18 @@ impl Worker {
 }
 
 #[cfg(test)]
-struct Canned(String);
+struct Canned(String, Vec<crate::context::Term>);
 
 #[cfg(test)]
 impl Engine for Canned {
+    fn set_context(&mut self, terms: &[crate::context::Term]) {
+        self.1 = terms.to_vec();
+    }
+
+    fn context_terms(&self) -> Vec<crate::context::Term> {
+        self.1.clone()
+    }
+
     fn transcribe(&mut self, audio: &Audio16k) -> Result<Transcription, EngineError> {
         let text = Text::parse(self.0.clone());
         let segments = text
@@ -473,6 +491,40 @@ impl Engine for Canned {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn incremental_context_takes_early_terms_and_upgrades_when_ocr_lands() {
+        let (reply, events) = std::sync::mpsc::channel::<Event>();
+        let mut worker = Worker::spawn(Loader::Canned("hello".to_owned()), reply);
+        let (tx, rx) = std::sync::mpsc::channel();
+        worker.begin_context(rx);
+        tx.send(vec![crate::context::Term {
+            text: "Norvatek".into(),
+            source: "screen",
+        }])
+        .unwrap();
+        tx.send(vec![
+            crate::context::Term {
+                text: "Norvatek".into(),
+                source: "screen",
+            },
+            crate::context::Term {
+                text: "Quillo".into(),
+                source: "candidate",
+            },
+        ])
+        .unwrap();
+        drop(tx);
+        let job = worker.submit(Audio16k::silence(0.3)).expect("submit");
+        loop {
+            match events.recv_timeout(Duration::from_secs(5)).expect("event") {
+                Event::Done(done, _) if done == job => break,
+                _ => {}
+            }
+        }
+        let used: Vec<String> = worker.context_used().into_iter().map(|t| t.text).collect();
+        assert_eq!(used, ["Norvatek", "Quillo"]);
+    }
 
     #[test]
     fn warm_does_not_disturb_the_job_queue() {

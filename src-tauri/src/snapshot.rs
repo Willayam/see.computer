@@ -30,18 +30,20 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn capture() -> Option<Self> {
+    /// Capture screen context, invoking `on_early` once window titles and AX
+    /// text are ready so short takes receive names before Vision OCR finishes.
+    pub fn capture_incremental(on_early: impl FnOnce(&Self)) -> Option<Self> {
         if cfg!(test) {
             return None;
         }
-        Self::capture_inner(false)
+        Self::capture_inner(false, Some(on_early))
     }
 
     pub fn capture_for_cli() -> Option<Self> {
-        Self::capture_inner(true)
+        Self::capture_inner(true, Option::<fn(&Self)>::None)
     }
 
-    fn capture_inner(allow_cold_ocr: bool) -> Option<Self> {
+    fn capture_inner(allow_cold_ocr: bool, on_early: Option<impl FnOnce(&Self)>) -> Option<Self> {
         if !screen_enabled() {
             return None;
         }
@@ -49,7 +51,7 @@ impl Snapshot {
         Some(std::thread::scope(|scope| {
             let ocr = ocr_enabled().then(|| {
                 scope.spawn(|| {
-                    crate::qos::apply(crate::qos::Class::Upkeep);
+                    crate::qos::apply(crate::qos::Class::Engine);
                     let start = Instant::now();
                     let displays = if allow_cold_ocr || OCR_READY.load(Ordering::Acquire) {
                         let timeout_ms = if allow_cold_ocr { 60_000 } else { 2_000 };
@@ -64,6 +66,17 @@ impl Snapshot {
             let windows = json(unsafe { see_window_titles() });
             let windows_ms = windows_start.elapsed().as_millis();
             let ax = objc2::rc::autoreleasepool(|_| crate::readback::screen_text());
+            let mut snapshot = Self {
+                ax,
+                windows,
+                displays: Vec::new(),
+                windows_ms,
+                ocr_ms: None,
+                total_ms: start.elapsed().as_millis(),
+            };
+            if let Some(early) = on_early {
+                early(&snapshot);
+            }
             let (displays, ocr_ms) = match ocr {
                 Some(worker) => {
                     let (displays, ms) = worker.join().unwrap_or_default();
@@ -71,14 +84,10 @@ impl Snapshot {
                 }
                 None => (Vec::new(), None),
             };
-            Self {
-                ax,
-                windows,
-                displays,
-                windows_ms,
-                ocr_ms,
-                total_ms: start.elapsed().as_millis(),
-            }
+            snapshot.displays = displays;
+            snapshot.ocr_ms = ocr_ms;
+            snapshot.total_ms = start.elapsed().as_millis();
+            snapshot
         }))
     }
 
