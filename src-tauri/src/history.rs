@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -72,7 +72,7 @@ impl History {
         let writer_enabled = enabled.clone();
         let reload = tx.clone();
         crate::qos::spawn("see-history", crate::qos::Class::Upkeep, move || {
-            let mut backfill_due = !speed.exists();
+            let mut backfill_due = !crate::tally::speed_is_held(&speed);
             let cutoff = Local::now().timestamp_millis();
             let can_fallback = seam.is_none();
             let live = match &seam {
@@ -141,7 +141,12 @@ impl History {
                                 .collect()
                         }
                     });
-                    if crate::tally::backfill(&live, &speed, &ledger, &trails, cutoff).is_ok() {
+                    let backfill = if crate::tally::speed_is_held(&speed) {
+                        crate::tally::backfill_pending
+                    } else {
+                        crate::tally::backfill
+                    };
+                    if backfill(&live, &speed, &ledger, &trails, cutoff).is_ok() {
                         backfill_due = false;
                     }
                     tally = crate::tally::Tally::read(&live, &speed);
@@ -207,6 +212,13 @@ impl History {
                             timed_words: spoken.map_or(0, |_| words),
                             spoken_ms: spoken.map_or(0, |d| d.as_millis() as u64),
                         };
+                        if let Some(spoken) = spoken {
+                            tally.hours[at.hour() as usize] += crate::tally::Count {
+                                timed_words: words,
+                                spoken_ms: spoken.as_millis() as u64,
+                                ..crate::tally::Count::default()
+                            };
+                        }
                         let total = tally.total();
                         let level = crate::tally::level(total.words);
                         if tally.waiting.is_empty()
@@ -592,6 +604,53 @@ mod tests {
         history.record("one two", None);
         assert_eq!(history.refresh_words().unwrap().total().words, 1001);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn old_speed_log_waits_for_days_then_migrates_once() {
+        let root = temp_dir();
+        let speed = root.join("speed.tsv");
+        fs::write(&speed, "999\t60000\t120\n").unwrap();
+        let day = root.join("2020-01-01.md");
+        fs::create_dir(&day).unwrap();
+        let history = History::start_at(
+            true,
+            None,
+            root.clone(),
+            root.clone(),
+            Some(root.clone()),
+            speed.clone(),
+            root.join("ledger"),
+            Some(vec![]),
+        );
+        assert_eq!(history.refresh_words().unwrap().waiting, vec![day.clone()]);
+        assert_eq!(fs::read_to_string(&speed).unwrap(), "999\t60000\t120\n");
+        fs::remove_dir(&day).unwrap();
+        fs::write(&day, "## 12:00:00\n\nhistorical words\n\n").unwrap();
+        assert!(history.refresh_words().unwrap().waiting.is_empty());
+        assert_eq!(
+            fs::read_to_string(&speed).unwrap(),
+            "# held\n999\t60000\t120\n",
+            "a row no source covers any more survives the rebuild"
+        );
+        fs::write(&speed, "# held\n999\t60000\t121\n").unwrap();
+        assert_eq!(history.refresh_words().unwrap().total().timed_words, 121);
+        drop(history);
+        let history = History::start_at(
+            true,
+            None,
+            root.clone(),
+            root.clone(),
+            Some(root.clone()),
+            speed.clone(),
+            root.join("ledger"),
+            Some(vec![]),
+        );
+        assert_eq!(history.refresh_words().unwrap().total().timed_words, 121);
+        assert_eq!(
+            fs::read_to_string(speed).unwrap(),
+            "# held\n999\t60000\t121\n"
+        );
     }
 
     #[test]

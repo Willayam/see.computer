@@ -17,6 +17,7 @@ pub enum Cmd {
     Meetings,
     Words {
         days: bool,
+        speed: bool,
     },
     Notes(PathBuf),
     Tap(u64, PathBuf, Option<String>),
@@ -35,8 +36,18 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Option<Cmd> {
             .next()
             .map(|manifest| Cmd::Eval(manifest.into(), args.next().map(PathBuf::from))),
         Some("words") => match args.next().as_deref() {
-            None => Some(Cmd::Words { days: false }),
-            Some("--days") => Some(Cmd::Words { days: true }),
+            None => Some(Cmd::Words {
+                days: false,
+                speed: false,
+            }),
+            Some("--speed") => Some(Cmd::Words {
+                days: false,
+                speed: true,
+            }),
+            Some("--days") => Some(Cmd::Words {
+                days: true,
+                speed: false,
+            }),
             _ => None,
         },
         Some("meetings") => Some(Cmd::Meetings),
@@ -58,7 +69,7 @@ pub fn run(cmd: Cmd) -> i32 {
         Cmd::Clip(path) => clip(path),
         Cmd::Eval(path, terms) => eval(path, terms),
         Cmd::Meetings => meetings(),
-        Cmd::Words { days } => words(days),
+        Cmd::Words { days, speed } => words(days, speed),
         Cmd::Notes(folder) => match crate::meeting::notes::transcribe(&folder) {
             Ok(path) => {
                 println!("{}", path.display());
@@ -516,7 +527,7 @@ fn print_text(result: Result<Transcription, EngineError>) -> i32 {
     }
 }
 
-fn words(days: bool) -> i32 {
+fn words(days: bool, speed: bool) -> i32 {
     let root = std::env::var_os("SEE_COMPUTER_HISTORY_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(crate::paths::documents);
@@ -534,7 +545,9 @@ fn words(days: bool) -> i32 {
         }
         tally = crate::tally::Tally::read(&root, &crate::paths::speed_log());
     }
-    if days {
+    if speed {
+        print_speed(&tally);
+    } else if days {
         for (date, count) in &tally.days {
             println!(
                 "{date}\t{}\t{}\t{}",
@@ -577,4 +590,66 @@ fn words(days: bool) -> i32 {
         println!("in iCloud   {} day files not counted", tally.waiting.len());
     }
     0
+}
+
+fn print_speed(tally: &crate::tally::Tally) {
+    let trends = crate::tally::trends(tally);
+    let wpm = |value: Option<u64>| value.map(|n| n.to_string()).unwrap_or_else(|| "-".into());
+    println!(
+        "typical day    {} wpm ({} days with 5+ minutes)",
+        wpm(trends.typical_wpm),
+        trends.days.len()
+    );
+    for (label, day) in [
+        ("fastest day", trends.fastest),
+        ("slowest day", trends.slowest),
+    ] {
+        if let Some(day) = day {
+            println!(
+                "{label}    {}  {:3} wpm",
+                day.date.format("%Y-%m-%d %a"),
+                day.wpm
+            );
+        } else {
+            println!("{label}    -");
+        }
+    }
+    print!("weekdays      ");
+    for day in trends.weekdays {
+        print!(
+            " {:?} {} ",
+            day.weekday,
+            wpm(if day.days > 0 { day.median_wpm } else { None })
+        );
+    }
+    println!(
+        "  ({})",
+        if trends.weekdays_differ {
+            "differ"
+        } else {
+            "no reliable difference"
+        }
+    );
+    if let Some(slope) = trends.wpm_per_week {
+        println!(
+            "trend          {slope:.1} wpm a week ({})",
+            if trends.trend_is_real {
+                "real"
+            } else {
+                "not a real trend"
+            }
+        );
+    } else {
+        println!("trend          - (not a real trend)");
+    }
+    for (week, count) in trends.weeks {
+        println!(
+            "week of {week}   {} wpm   {} min",
+            wpm(count.wpm()),
+            (count.spoken_ms + 30_000) / 60_000
+        );
+    }
+    for (hour, wpm) in trends.hours {
+        println!("hour {hour:02}   {wpm} wpm");
+    }
 }

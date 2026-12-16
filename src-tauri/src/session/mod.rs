@@ -735,7 +735,9 @@ impl Controller {
                         audio,
                         ..
                     }) if !stray_letter(text.as_str()) => {
-                        let spoken = audio.as_ref().map(crate::mic::Audio16k::duration);
+                        let spoken = audio
+                            .as_ref()
+                            .map(|audio| audio.duration().saturating_sub(mic::PREROLL));
                         let id = self.ledger.mint();
                         if let Some(audio) = audio {
                             self.ledger.dictated(&id, text.as_str(), audio);
@@ -1064,7 +1066,9 @@ impl Controller {
                 audio,
                 ..
             }) if !stray_letter(text.as_str()) => {
-                let spoken = audio.as_ref().map(crate::mic::Audio16k::duration);
+                let spoken = audio
+                    .as_ref()
+                    .map(|audio| audio.duration().saturating_sub(mic::PREROLL));
                 let id = self.ledger.mint();
                 if let Some(audio) = audio {
                     self.ledger.dictated(&id, text.as_str(), audio);
