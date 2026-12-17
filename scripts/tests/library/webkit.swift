@@ -60,7 +60,7 @@ final class Runner: NSObject, WKNavigationDelegate {
           if (active.length !== 1 || active[0].dataset.id !== target.dataset.id || window.seeLibrary.current() !== target.dataset.id) {
             throw Error('Selected row does not match detail');
           }
-          const check = [list.innerHTML, document.querySelector('#detail').innerHTML, document.querySelector('#count').textContent].join(' ');
+          const check = [list.innerHTML, document.querySelector('#detail').innerHTML].join(' ');
           let digest = 2166136261;
           for (let i = 0; i < check.length; i++) digest = Math.imul(digest ^ check.charCodeAt(i), 16777619);
           return {rows: rowsAfter.length, visible_lines: document.querySelectorAll('#detail [data-idx].line').length,

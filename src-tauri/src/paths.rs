@@ -91,3 +91,23 @@ pub fn speed_log() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| app_support().join("speed.tsv"))
 }
+
+/// iCloud Drive, or the folder `SEE_COMPUTER_ICLOUD_DIR` names in its place.
+/// A check that points the history at a copy gets no drive unless it names
+/// one, so a copy is never published over this Mac's real folder.
+pub fn icloud_drive() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("SEE_COMPUTER_ICLOUD_DIR") {
+        return Some(PathBuf::from(path));
+    }
+    if ["SEE_COMPUTER_HISTORY_DIR", "SEE_COMPUTER_DOCUMENTS_DIR"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        return None;
+    }
+    dirs::home_dir().map(|home| home.join("Library/Mobile Documents/com~apple~CloudDocs"))
+}
+
+pub fn synced() -> PathBuf {
+    app_support().join("synced")
+}

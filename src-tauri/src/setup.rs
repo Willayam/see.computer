@@ -22,9 +22,11 @@ const POLL: Duration = Duration::from_millis(500);
 static DICTATED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Permission {
+pub enum Permission {
     Microphone,
     Accessibility,
+    /// Asked for at the first screenshot or clip, not by this window.
+    ScreenRecording,
 }
 
 const ORDER: [Permission; 2] = [Permission::Microphone, Permission::Accessibility];
@@ -33,14 +35,25 @@ const ORDER: [Permission; 2] = [Permission::Microphone, Permission::Accessibilit
 static ACCESSIBILITY_ASKED: AtomicBool = AtomicBool::new(false);
 
 impl Permission {
+    pub const ALL: [Self; 3] = [Self::Microphone, Self::Accessibility, Self::ScreenRecording];
+
     fn id(self) -> &'static str {
         match self {
             Self::Microphone => "microphone",
             Self::Accessibility => "accessibility",
+            Self::ScreenRecording => "screen",
         }
     }
 
-    fn pane(self) -> &'static str {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Microphone => "Microphone",
+            Self::Accessibility => "Accessibility",
+            Self::ScreenRecording => "Screen Recording",
+        }
+    }
+
+    pub fn pane(self) -> &'static str {
         match self {
             Self::Microphone => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
@@ -48,13 +61,17 @@ impl Permission {
             Self::Accessibility => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
             }
+            Self::ScreenRecording => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
         }
     }
 
-    fn granted(self) -> bool {
+    pub fn granted(self) -> bool {
         match self {
             Self::Microphone => microphone_granted(),
             Self::Accessibility => crate::paste::accessibility_trusted(false),
+            Self::ScreenRecording => crate::recorder::screen_recording_granted(),
         }
     }
 
@@ -77,6 +94,7 @@ impl Permission {
                 ACCESSIBILITY_ASKED.store(true, Ordering::Relaxed);
                 crate::paste::accessibility_trusted(true);
             }
+            Self::ScreenRecording => {}
         }
     }
 }

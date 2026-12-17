@@ -1,0 +1,237 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Settings</title>
+<style>
+  /* No style attributes anywhere: Tauri's CSP nonce makes 'unsafe-inline'
+     inert, so only this stylesheet and class switches apply. */
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f5f7; --card: #fff; --text: #1d1d1f; --muted: #6e6e73; --line: rgba(0,0,0,.08);
+    --accent: #0a84ff; --soft: rgba(0,0,0,.05); --off: rgba(0,0,0,.12); --warn: #a15c00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1c1c1e; --card: #2c2c2e; --text: #f5f5f7; --muted: #98989d; --line: rgba(255,255,255,.08);
+      --soft: rgba(255,255,255,.08); --off: rgba(255,255,255,.18); --warn: #ffb340;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg); color: var(--text); padding: 20px;
+    font: 400 13px/1.4 -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased;
+    user-select: none; cursor: default;
+  }
+  body:not(.ready) { visibility: hidden; }
+  [hidden] { display: none !important; }
+  section {
+    background: var(--card); border-radius: 12px;
+    box-shadow: 0 0 0 .5px var(--line), 0 1px 2px rgba(0,0,0,.04);
+  }
+  section + section { margin-top: 16px; }
+  .row { display: flex; align-items: center; gap: 16px; min-height: 44px; padding: 9px 14px; }
+  .row:not([hidden]) ~ .row { border-top: .5px solid var(--line); }
+  .copy { flex: 1; min-width: 0; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 1px; }
+  .note.warn { color: var(--warn); }
+  .actions { display: flex; gap: 8px; margin-top: 8px; }
+
+  button, select {
+    flex: 0 0 auto; height: 26px; padding: 0 11px; border: 0; border-radius: 7px;
+    font: 500 12.5px -apple-system, system-ui, sans-serif; background: var(--soft); color: var(--text);
+  }
+  select {
+    appearance: none; padding-right: 25px;
+    background: var(--soft) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' fill='none' stroke='%238e8e93' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 4.5 4 2l2.5 2.5M1.5 7.5 4 10l2.5-2.5'/%3E%3C/svg%3E") no-repeat right 9px center;
+  }
+  button:active { opacity: .7; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  input[type=checkbox] {
+    appearance: none; flex: 0 0 auto; position: relative; width: 38px; height: 22px; margin: 0;
+    border-radius: 11px; background: var(--off); transition: background .15s ease-out;
+  }
+  input[type=checkbox]::after {
+    content: ""; position: absolute; left: 2px; top: 2px; width: 18px; height: 18px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: translate .15s ease-out;
+  }
+  input[type=checkbox]:disabled { opacity: .4; }
+  input[type=checkbox]:checked { background: var(--accent); }
+  input[type=checkbox]:checked::after { translate: 16px 0; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  #error { margin: 12px 2px 0; color: var(--warn); font-size: 12px; }
+</style>
+
+<section>
+  <div class="row">
+    <div class="copy"><label for="trigger">Dictation key</label>
+      <div id="trigger-problem" hidden>
+        <div class="note warn" id="trigger-warning"></div>
+        <div class="actions"><button data-act="fix-trigger">Open Keyboard Settings</button></div>
+      </div></div>
+    <select id="trigger"></select>
+  </div>
+  <div class="row">
+    <div class="copy"><label for="open-at-login">Open at login</label></div>
+    <input type="checkbox" id="open-at-login" role="switch">
+  </div>
+</section>
+
+<section>
+  <div class="row">
+    <div class="copy"><label for="sync">Sync between your Macs</label>
+      <div class="note" id="sync-status"></div></div>
+    <button data-act="fix-sync" hidden>Open Settings</button>
+    <input type="checkbox" id="sync" role="switch" aria-describedby="sync-status">
+  </div>
+  <div class="row">
+    <div class="copy"><label for="history">Keep dictations</label>
+      <div class="note">As text files on this Mac, so you can copy them again</div></div>
+    <input type="checkbox" id="history" role="switch">
+  </div>
+  <div class="row">
+    <div class="copy"><label for="cloud">Cloud transcription</label>
+      <div class="note">Sends your voice to AssemblyAI while you speak</div></div>
+    <input type="checkbox" id="cloud" role="switch">
+  </div>
+</section>
+
+<section>
+  <div class="row">
+    <div class="copy"><label for="meetings">Record meetings automatically</label></div>
+    <input type="checkbox" id="meetings" role="switch">
+  </div>
+  <div class="row">
+    <div class="copy"><label for="sharing">Links for screen recordings</label>
+      <div class="note" id="sharing-status">Anyone with the link can watch</div>
+      <div class="actions" id="sharing-actions" hidden>
+        <button data-act="retry-uploads">Retry uploads</button>
+        <button data-act="remove-last-link">Remove last link</button>
+      </div></div>
+    <input type="checkbox" id="sharing" role="switch">
+  </div>
+</section>
+
+<section>
+  <div class="row">
+    <div class="copy"><label for="timeline">Always record this Mac</label>
+      <div class="note" id="timeline-status"></div>
+      <div class="note warn" id="timeline-problem" hidden></div>
+      <div class="actions" id="timeline-actions" hidden>
+        <button data-act="pause-timeline">Pause for 1 hour</button>
+        <button data-act="resume-timeline">Resume</button>
+      </div></div>
+    <input type="checkbox" id="timeline" role="switch" aria-describedby="timeline-status">
+  </div>
+  <div class="row" id="timeline-files" hidden>
+    <div class="copy">Timeline<div class="note" id="timeline-kept"></div></div>
+    <button data-act="show-timeline">Show in Finder</button>
+    <button id="timeline-erase"></button>
+  </div>
+</section>
+
+<section>
+  <div class="row" id="permissions" hidden>
+    <div class="copy">Permissions<div class="note warn" id="permissions-missing"></div></div>
+    <button data-act="fix-permissions">Allow</button>
+  </div>
+  <div class="row">
+    <div class="copy">Files<div class="note">Dictations, recordings and meetings</div></div>
+    <button data-act="show-files">Show in Finder</button>
+  </div>
+  <div class="row">
+    <div class="copy">Version <span id="version"></span></div>
+    <button data-act="update" id="update"></button>
+  </div>
+</section>
+<p id="error" role="alert" hidden></p>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const SWITCHES = { 'open-at-login': 'openAtLogin', sync: 'sync', history: 'history', cloud: 'cloud', meetings: 'meetings', sharing: 'sharing', timeline: 'timeline' };
+const button = (act) => document.querySelector(`[data-act=${act}]`);
+const list = new Intl.ListFormat('en');
+// Answers arrive out of order when a poll overlaps a click, so only the
+// newest request may draw.
+let latest = 0;
+let eraseArmed = false;
+let eraseTimer = 0;
+function disarm() {
+  if (!eraseArmed) return;
+  eraseArmed = false;
+  call('settings_load');
+}
+
+async function call(command, args) {
+  const mine = ++latest;
+  try {
+    const view = await window.__TAURI__.core.invoke(command, args);
+    if (mine === latest) draw(view);
+  } catch (error) {
+    $('error').textContent = String(error);
+    $('error').hidden = false;
+    document.body.classList.add('ready');
+    if (command !== 'settings_load') call('settings_load');
+  }
+}
+
+function draw(v) {
+  const trigger = $('trigger');
+  if (!trigger.options.length) trigger.append(...v.triggers.map(([id, label]) => new Option(label, id)));
+  trigger.value = v.trigger;
+  $('trigger-warning').textContent = v.triggerWarning ?? '';
+  $('trigger-problem').hidden = !v.triggerWarning;
+
+  for (const [id, key] of Object.entries(SWITCHES)) $(id).checked = v[key];
+  // With nothing kept there is nothing to sync.
+  $('sync').disabled = !v.history;
+  $('sync-status').textContent = v.syncStatus;
+  $('sync-status').classList.toggle('warn', v.syncBlocked);
+  button('fix-sync').hidden = !v.syncBlocked;
+  $('sharing-status').textContent = v.sharing ? v.sharingStatus : 'Anyone with the link can watch';
+  $('sharing-actions').hidden = !v.sharing;
+  $('timeline-status').textContent = v.timelineStatus;
+  $('timeline-problem').textContent = v.timelineProblem ?? '';
+  $('timeline-problem').hidden = !v.timelineProblem;
+  $('timeline-actions').hidden = !v.timeline;
+  button('pause-timeline').hidden = v.timelinePaused;
+  button('resume-timeline').hidden = !v.timelinePaused;
+  $('timeline-files').hidden = !v.timelineKept;
+  $('timeline-kept').textContent = v.timelineKept ?? '';
+  $('timeline-erase').textContent = eraseArmed ? 'Click again to delete' : 'Delete Everything…';
+
+  $('permissions').hidden = !v.missingPermissions.length;
+  $('permissions-missing').textContent = `${list.format(v.missingPermissions)} ${v.missingPermissions.length === 1 ? 'is' : 'are'} off`;
+  $('version').textContent = v.version;
+  $('update').textContent = v.update;
+  document.body.classList.add('ready');
+}
+
+$('trigger').addEventListener('change', (e) => call('settings_trigger', { trigger: e.target.value }));
+for (const id of Object.keys(SWITCHES)) {
+  $(id).addEventListener('change', (e) => { $('error').hidden = true; call('settings_switch', { switch: id, on: e.target.checked }); });
+}
+for (const el of document.querySelectorAll('[data-act]')) {
+  el.addEventListener('click', () => call('settings_act', { action: el.dataset.act }));
+}
+// Deleting the timeline cannot be undone, so the first click only arms it,
+// and any other click or a few seconds take the arming away.
+$('timeline-erase').addEventListener('click', (e) => {
+  e.stopPropagation();
+  clearTimeout(eraseTimer);
+  if (eraseArmed) {
+    eraseArmed = false;
+    call('settings_act', { action: 'erase-timeline' });
+    return;
+  }
+  eraseArmed = true;
+  eraseTimer = setTimeout(disarm, 5000);
+  call('settings_load');
+});
+document.addEventListener('click', disarm);
+// Permissions, sync and updates change on their own while the window is open.
+setInterval(() => { if (!document.hidden) call('settings_load'); }, 1000);
+window.addEventListener('focus', () => call('settings_load'));
+document.addEventListener('keydown', (e) => { if (e.metaKey && e.key === 'w') { e.preventDefault(); window.close(); } });
+call('settings_load');
+</script>

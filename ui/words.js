@@ -3,7 +3,6 @@
   const { $, esc } = L;
   const tauri = window.__TAURI__;
   const WORDS = "words";
-  const LINES = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h6.5"/></svg>';
   const EASE = "cubic-bezier(.2, .8, .2, 1)";
   const PLAY_MS = 1100;
   // The dial runs from 0 to 4x typing; one unit of its path is one wpm.
@@ -45,25 +44,6 @@
   // A number that counts up on open and ticks to its new value on a refresh.
   const count = (key, to, dec = 0, from, tag = "span") =>
     `<${tag} data-n="${key}" data-to="${to}" data-dec="${dec}"${from == null ? "" : ` data-from="${from}"`}>${n(to, dec)}</${tag}>`;
-
-  function row(on) {
-    const el = $("#t-row").content.firstElementChild.cloneNode(true);
-    el.dataset.id = WORDS;
-    el.id = "words-row";
-    el.classList.toggle("is-on", on);
-    el.setAttribute("aria-selected", String(on));
-    $(".row-glyph", el).innerHTML = LINES;
-    $(".row-title", el).textContent = "Words";
-    $(".row-sub", el).textContent = rowSub();
-    el.addEventListener("click", () => L.open(WORDS));
-    return el;
-  }
-
-  function rowSub() {
-    const d = state.data;
-    if (!d?.history || !d.since || !d.total) return "";
-    return d.wpm == null ? n(d.total) : `${n(d.total)} · ${d.wpm} wpm`;
-  }
 
   function gauge(d) {
     const w = Math.min(d.wpm ?? 0, DIAL_MAX);
@@ -107,7 +87,7 @@
     const t = d.today, w = d.last7;
     const todaySub = t.wpm == null ? "" : `${t.wpm} wpm, ${n(t.wpm / d.typingWpm, 1)}x typing`;
     return `<dl class="w-tiles">
-      <div><dt class="k">All time</dt><dd>${count("total", d.total)}<small>words</small></dd><p>On your Macs since ${short(d.since)}</p></div>
+      <div><dt class="k">All time</dt><dd>${count("total", d.total)}<small>words</small></dd><p>Since ${short(d.since)}</p></div>
       <div><dt class="k">Today</dt><dd>${count("today", t.words)}<small>words</small></dd><p>${todaySub}</p></div>
       <div><dt class="k">Last 7 days</dt><dd>${count("last7", w.words)}<small>words</small></dd><p>${n(w.perDay)} a day</p></div>
     </dl>`;
@@ -219,10 +199,7 @@
 
   function view(d) {
     return `<article class="page words">
-      <header class="w-head">
-        <div class="kicker">${LINES}<span>Words</span></div>
-        <span class="w-since">since ${short(d.since)} ${day(d.since).getUTCFullYear()}</span>
-      </header>
+      <header class="head"><div><h1 class="title">Statistics</h1></div></header>
       <section class="w-hero">${gauge(d)}${saved(d)}</section>
       ${tiles(d)}
       ${rhythm(d)}
@@ -320,8 +297,6 @@
       const d = await tauri.core.invoke("library_words");
       state.data = d;
       state.error = "";
-      const sub = $("#words-row .row-sub");
-      if (sub) sub.textContent = rowSub();
       if (L.current() === WORDS) renderDetail($("#detail"));
     } catch (error) {
       state.error = `Words could not load: ${error}`;
@@ -331,7 +306,7 @@
   }
 
   window.seeWords = {
-    row, renderDetail, reload,
+    renderDetail, reload,
     open() { state.play = true; reload(); },
   };
   tauri.event.listen("library-changed", reload);

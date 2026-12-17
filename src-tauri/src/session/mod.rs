@@ -641,8 +641,9 @@ impl Controller {
                 let mic_heard = self.mic.as_ref().is_some_and(Mic::heard);
                 if let Some(audio) = &audio {
                     let detail = format!(
-                        "{} mic_live={mic_live} mic_heard={mic_heard}",
-                        audio_detail(&self.heard, audio.samples())
+                        "{} mic_live={mic_live} mic_heard={mic_heard} mic={}",
+                        audio_detail(&self.heard, audio.samples()),
+                        self.mic.as_ref().map_or("none", Mic::link)
                     );
                     self.trail.note("Dictating", "Heard", &detail);
                 }
@@ -651,6 +652,9 @@ impl Controller {
                     .and_then(|audio| incomplete_dictation_notice(fed, audio, mic_live, mic_heard))
                 {
                     if notice == Notice::MicSilent {
+                        if let Some(mic) = &self.mic {
+                            mic.gave_silence();
+                        }
                         self.mic = None;
                     }
                     self.engine.discard();

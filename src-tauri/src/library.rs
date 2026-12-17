@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use chrono::{Local, NaiveDateTime, TimeZone};
+use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -37,6 +37,8 @@ struct Line {
     end_ms: Option<i64>,
     speaker: Option<&'static str>,
     text: String,
+    mac: Option<String>,
+    file: Option<String>,
 }
 
 #[derive(Serialize, Hash)]
@@ -65,12 +67,12 @@ struct Share {
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
 extern "C" {
-    fn see_library_close_on_command_q();
+    fn see_windows_close_on_command_q();
 }
 
 pub fn attach(app: &AppHandle) {
     let _ = APP.set(app.clone());
-    unsafe { see_library_close_on_command_q() };
+    unsafe { see_windows_close_on_command_q() };
 }
 
 pub fn changed() {
@@ -97,7 +99,9 @@ pub fn show(app: &AppHandle, select: Option<String>) {
     );
     match WebviewWindowBuilder::new(app, "library", WebviewUrl::App(url.into()))
         .title("Library")
-        .inner_size(1040.0, 700.0)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .inner_size(960.0, 660.0)
         .min_inner_size(720.0, 480.0)
         .resizable(true)
         .center()
@@ -105,18 +109,25 @@ pub fn show(app: &AppHandle, select: Option<String>) {
         .build()
     {
         Ok(window) => {
-            let closing = app.clone();
-            window.on_window_event(move |event| {
-                if matches!(event, tauri::WindowEvent::Destroyed) {
-                    // The next dictation pastes into the frontmost app, so
-                    // that has to be the one the user came from, not us.
-                    set_active(&closing, false);
-                }
-            });
+            hand_back_on_close(app, &window);
             activate(app);
         }
         Err(error) => eprintln!("could not open Library: {error}"),
     }
+}
+
+/// The next dictation pastes into the frontmost app, so when the last of our
+/// windows closes that has to be the one the user came from, not us.
+pub(crate) fn hand_back_on_close(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let closing = app.clone();
+    window.on_window_event(move |event| {
+        let others = ["library", "settings"]
+            .iter()
+            .any(|label| closing.get_webview_window(label).is_some());
+        if matches!(event, tauri::WindowEvent::Destroyed) && !others {
+            set_active(&closing, false);
+        }
+    });
 }
 
 /// The app the user was in when the Library came forward, by process id.
@@ -125,7 +136,7 @@ pub fn show(app: &AppHandle, select: Option<String>) {
 /// paste into nothing, so closing hands activation back to this app.
 static CAME_FROM: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
 
-fn activate(app: &AppHandle) {
+pub(crate) fn activate(app: &AppHandle) {
     set_active(app, true);
 }
 
@@ -189,10 +200,11 @@ pub async fn library_items(
     known: BTreeMap<String, String>,
 ) -> Result<Changes, String> {
     let root = history.root();
+    let synced = history.synced();
     let documents = crate::paths::documents();
     tauri::async_runtime::spawn_blocking(move || {
         request(&read_by_items(&root, &documents));
-        let result = changes(&root, &documents, &known);
+        let result = changes(&root, &synced, &documents, &known);
         shadow::prune();
         result
     })
@@ -233,9 +245,9 @@ fn read_by_items(history_root: &Path, documents: &Path) -> Vec<std::path::PathBu
             .map(|entry| entry.path())
             .collect::<Vec<_>>()
     };
-    let mut files: Vec<_> = listed(history_root)
+    let mut files: Vec<_> = crate::history::day_files(history_root)
         .into_iter()
-        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .map(|(_, path)| path)
         .collect();
     for dir in listed(documents).into_iter().filter(|path| path.is_dir()) {
         for name in [
@@ -494,31 +506,72 @@ fn local_ms(date: &str, time: &str) -> Option<i64> {
         .map(|at| at.timestamp_millis())
 }
 
-fn day(path: &Path) -> Option<Item> {
-    let file = path.file_stem()?.to_str()?;
-    let date = crate::history::day_file_date(file)?
-        .format("%Y-%m-%d")
-        .to_string();
-    let content = shadow::read(path);
-    if matches!(content, Text::Waiting) {
+#[derive(Default)]
+struct Day {
+    lines: Vec<Line>,
+    own: Option<PathBuf>,
+    waiting: Option<PathBuf>,
+}
+
+fn dictation_days(root: &Path, synced: &[crate::sync::RemoteDay]) -> Vec<Item> {
+    let mut days = BTreeMap::<NaiveDate, Day>::new();
+    let mut seen = crate::history::Seen::default();
+    for (date, path) in crate::history::day_files(root) {
+        let day = days.entry(date).or_default();
+        day.own.get_or_insert_with(|| path.clone());
+        match shadow::read(&path) {
+            Text::Waiting => {
+                day.waiting.get_or_insert(path);
+            }
+            Text::Current(text) | Text::Stale(text) => {
+                let file = path.file_stem().and_then(|stem| stem.to_str());
+                for entry in seen.fresh(&crate::history::day_entries(date, &text)) {
+                    day.lines.push(dictation_line(entry, file));
+                }
+            }
+            Text::Missing => {}
+        }
+    }
+    for remote in synced {
+        let day = days.entry(remote.date).or_default();
+        for entry in seen.fresh(&remote.entries) {
+            day.lines.push(dictation_line(entry, None));
+        }
+    }
+    days.into_iter()
+        .filter_map(|(date, day)| day_item(date, day))
+        .collect()
+}
+
+fn dictation_line(entry: &crate::history::Entry, file: Option<&str>) -> Line {
+    Line {
+        start_ms: entry.start_ms,
+        end_ms: None,
+        speaker: None,
+        text: entry.text.trim().to_owned(),
+        mac: entry.mac.clone(),
+        file: file.map(str::to_owned),
+    }
+}
+
+fn day_item(date: NaiveDate, day: Day) -> Option<Item> {
+    let Day {
+        mut lines,
+        own,
+        waiting,
+    } = day;
+    let id = format!("dictation:{date}");
+    if lines.is_empty() {
+        let path = waiting?;
         return Some(in_cloud(
-            format!("dictation:{file}"),
+            id,
             "dictation",
-            local_ms(&date, "00:00:00")?,
+            local_ms(&date.to_string(), "00:00:00")?,
             path.parent()?,
-            Some(path_string(path)),
+            Some(path_string(&path)),
         ));
     }
-    let content = content.text()?;
-    let lines: Vec<_> = crate::history::day_entries(crate::history::day_file_date(file)?, &content)
-        .into_iter()
-        .map(|entry| Line {
-            start_ms: entry.start_ms,
-            end_ms: None,
-            speaker: None,
-            text: entry.text.trim().to_owned(),
-        })
-        .collect();
+    lines.sort_by_key(|line| line.start_ms);
     let at = lines.first()?.start_ms;
     let paste = lines
         .iter()
@@ -526,7 +579,7 @@ fn day(path: &Path) -> Option<Item> {
         .collect::<Vec<_>>()
         .join("\n\n");
     Some(Item {
-        id: format!("dictation:{file}"),
+        id,
         kind: "dictation",
         state: "done",
         error: None,
@@ -542,8 +595,11 @@ fn day(path: &Path) -> Option<Item> {
         media: Vec::new(),
         paste,
         files: Files {
-            folder: path_string(path.parent()?),
-            markdown: Some(path_string(path)),
+            folder: own
+                .as_deref()
+                .and_then(Path::parent)
+                .map_or_else(String::new, path_string),
+            markdown: own.as_deref().map(path_string),
         },
         share: None,
     })
@@ -580,6 +636,8 @@ fn meeting_lines(markdown: &str) -> Vec<Line> {
                 start_ms,
                 end_ms: None,
                 speaker: Some(speaker),
+                mac: None,
+                file: None,
                 text: line[text..].trim().to_owned(),
             })
         })
@@ -721,6 +779,8 @@ fn take(path: &Path) -> Option<Item> {
                 start_ms: segment.get("startMs")?.as_i64()?,
                 end_ms: segment.get("endMs").and_then(serde_json::Value::as_i64),
                 speaker: None,
+                mac: None,
+                file: None,
                 text: segment.get("text")?.as_str()?.to_owned(),
             })
         })
@@ -878,19 +938,22 @@ fn bare_movie(path: &Path) -> Option<Item> {
     })
 }
 
-fn changes(history_root: &Path, documents: &Path, known: &BTreeMap<String, String>) -> Changes {
+fn changes(
+    history_root: &Path,
+    synced: &[crate::sync::RemoteDay],
+    documents: &Path,
+    known: &BTreeMap<String, String>,
+) -> Changes {
     let mut result = Changes {
         versions: BTreeMap::new(),
         changed: Vec::new(),
     };
-    for (_, path) in crate::history::day_files(history_root) {
-        let id = format!("dictation:{}", path.file_stem().unwrap().to_string_lossy());
-        let stamp = version((&path, shadow::stamp(&path)));
-        if known.get(&id) != Some(&stamp) {
-            let Some(item) = day(&path) else { continue };
+    for item in dictation_days(history_root, synced) {
+        let stamp = version(&item);
+        result.versions.insert(item.id.clone(), stamp.clone());
+        if known.get(&item.id) != Some(&stamp) {
             result.changed.push(item);
         }
-        result.versions.insert(id, stamp);
     }
     for path in std::fs::read_dir(documents)
         .into_iter()
@@ -931,7 +994,7 @@ mod tests {
         let root = dir.path();
         let path = root.join("2026-10-07.md");
         std::fs::write(&path, "## 09:00:00\n\nFirst.\n\n## 10:00:00\n\nSecond.\n\n").unwrap();
-        let item = day(&path).unwrap();
+        let item = dictation_days(root, &[]).pop().unwrap();
         assert_eq!(item.id, "dictation:2026-10-07");
         assert_eq!(item.title, "2 dictations");
         assert_eq!(item.at, local_ms("2026-10-07", "09:00:00").unwrap());
@@ -943,15 +1006,85 @@ mod tests {
     }
 
     #[test]
-    fn conflict_copy_has_its_own_library_item() {
+    fn conflict_copy_merges_into_its_date_and_keeps_its_edit_file() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let path = root.join("2026-10-13 2.md");
         std::fs::write(&path, "## 10:00:00\n\nSecond\n\n").unwrap();
-        let item = day(&path).unwrap();
-        assert_eq!(item.id, "dictation:2026-10-13 2");
-        assert_eq!(item.lines[0].text, "Second");
-        assert_eq!(item.files.markdown.as_deref(), Some(path.to_str().unwrap()));
+        let item = dictation_days(root, &[]).pop().unwrap();
+        let canonical = root.join("2026-10-13.md");
+        std::fs::write(&canonical, "## 09:00:00\n\nFirst\n\n").unwrap();
+        let merged = dictation_days(root, &[]);
+        assert_eq!(item.id, "dictation:2026-10-13");
+        assert_eq!(item.files.markdown.as_deref(), path.to_str());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].paste, "First\n\nSecond");
+        assert_eq!(merged[0].lines[1].file.as_deref(), Some("2026-10-13 2"));
+        assert_eq!(merged[0].files.markdown.as_deref(), canonical.to_str());
+    }
+
+    #[test]
+    fn synced_dictations_are_read_only_and_local_lines_win() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let date = "2026-10-13".parse().unwrap();
+        std::fs::write(
+            root.join("2026-10-13.md"),
+            "## 09:00:00 +00:00\n\nLocal\n\n",
+        )
+        .unwrap();
+        let mut entries = crate::history::day_entries(
+            date,
+            "## 09:00:00 +00:00\n\nDuplicate\n\n## 10:00:00 +00:00\n\nRemote\n\n",
+        );
+        for entry in &mut entries {
+            entry.mac = Some("MacBook Pro".to_owned());
+        }
+        let synced = [crate::sync::RemoteDay { date, entries }];
+        let mut items = dictation_days(root, &synced);
+        assert_eq!(items.len(), 1);
+        let item = items.pop().unwrap();
+        assert_eq!(item.paste, "Local\n\nRemote");
+        assert_eq!(item.lines[0].file.as_deref(), Some("2026-10-13"));
+        assert_eq!(item.lines[1].mac.as_deref(), Some("MacBook Pro"));
+        assert_eq!(item.lines[1].file, None);
+        assert_eq!(
+            dictation_days(&root.join("missing"), &synced)[0]
+                .files
+                .markdown,
+            None
+        );
+    }
+
+    #[test]
+    fn a_waiting_local_day_shows_cloud_until_any_lines_are_readable() {
+        let date = "2026-10-13".parse().unwrap();
+        let path = PathBuf::from("/tmp/2026-10-13.md");
+        let cloud = day_item(
+            date,
+            Day {
+                own: Some(path.clone()),
+                waiting: Some(path.clone()),
+                lines: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(cloud.state, "cloud");
+        let entries = crate::history::day_entries(date, "## 09:00:00 +00:00\n\nRemote\n\n");
+        let ready = day_item(
+            date,
+            Day {
+                own: Some(path.clone()),
+                waiting: Some(path.clone()),
+                lines: entries
+                    .iter()
+                    .map(|entry| dictation_line(entry, None))
+                    .collect(),
+            },
+        )
+        .unwrap();
+        assert_eq!(ready.state, "done");
+        assert_eq!(ready.files.markdown.as_deref(), path.to_str());
     }
 
     #[test]
@@ -961,14 +1094,14 @@ mod tests {
         let doc = root.join("documents");
         let day = root.join("2026-10-25.md");
         std::fs::write(&day, "## 02:15:00 +02:00\n\nfirst\n\n").unwrap();
-        let first = changes(root, &doc, &BTreeMap::new());
+        let first = changes(root, &[], &doc, &BTreeMap::new());
         assert_eq!(first.changed[0].paste, "first");
-        assert!(changes(root, &doc, &first.versions).changed.is_empty());
+        assert!(changes(root, &[], &doc, &first.versions).changed.is_empty());
         std::fs::write(&day, "## 02:15:00 +01:00\n\nsecond\n\n").unwrap();
-        let next = changes(root, &doc, &first.versions);
+        let next = changes(root, &[], &doc, &first.versions);
         assert_eq!(next.changed[0].paste, "second");
         std::fs::remove_file(&day).unwrap();
-        let removed = changes(root, &doc, &next.versions);
+        let removed = changes(root, &[], &doc, &next.versions);
         assert!(removed.versions.is_empty() && removed.changed.is_empty());
     }
 
@@ -1035,7 +1168,7 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         std::fs::write(path.join("take.md"), "# Screen take").unwrap();
         std::fs::write(path.join("transcript.json"), r#"{"type":"see-computer.session","version":1,"durationMs":25000,"fullText":"Look at the button","segments":[{"startMs":1000,"endMs":2000,"text":"Look at the button"}],"captures":[{"type":"shot","atMs":3000,"file":"shots/001.png"},{"type":"clip","startMs":4000,"durationMs":5000,"video":"clips/001/clip.mov","frames":[{"atMs":4500,"file":"clips/001/frames/0004500.jpg"}]}]}"#).unwrap();
-        let found = changes(&history, &documents, &BTreeMap::new()).changed;
+        let found = changes(&history, &[], &documents, &BTreeMap::new()).changed;
         assert_eq!(
             found
                 .iter()

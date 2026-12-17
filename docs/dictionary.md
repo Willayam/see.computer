@@ -207,7 +207,7 @@ record what was decoded and the audio path, where the words landed (app,
 bundle id, focus), what the user corrected them to, and what was learned or
 forgotten. Audio is a 16 kHz mono wav per dictation. The newest 500
 uncorrected files are kept, and corrected ones are kept forever, because
-they are the eval corpus. The "Save Dictation History" toggle governs all of
+they are the eval corpus. The "Keep dictations" toggle governs all of
 it. The event log keeps the newest 500 uncorrected dictations and all
 corrected dictations. It rewrites through a temp file once 50 more
 uncorrected dictations accumulate.
@@ -220,7 +220,7 @@ field clears. Text typed before or after the dictated words is trimmed away,
 and an edit that grows or shrinks the dictation beyond a few words is treated
 as a rewrite and not recorded. In Electron apps it sets
 `AXManualAccessibility`, the same switch screen readers use, so the field
-becomes readable. It stops when "Save Dictation History" is off. The text
+becomes readable. It stops when "Keep dictations" is off. The text
 before and after the dictation are its anchors. An anchor that is only
 whitespace is ignored, and one that reached the edge of the field is matched
 at that edge. With `SEE_COMPUTER_READBACK_LOG` set, a watch that gives up
@@ -395,10 +395,8 @@ offline simulation exactly.
 
 Margin 3 stays the default: with the merge it has the fewest errors.
 
-**The menu.** Dictionary shows up to eight learned words that can be
-clicked to forget, Fix Last Dictation…, and Edit Dictionary….
-
-**The Dictionary in the Library.** Edit Dictionary… opens a flat list of
+**The Dictionary in the Library.** Dictionary, at the foot of the sidebar,
+opens a flat list of
 active lines from `vocabulary.md` and `learned.md`. A row is a word or a
 `heard → Word` replacement. Rows sort by word, then heard form, ignoring
 case. The same pair in both files is one learned row, using the spelling

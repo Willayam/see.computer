@@ -1,10 +1,11 @@
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeZone};
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone)]
 pub struct History {
@@ -12,6 +13,7 @@ pub struct History {
     enabled: Arc<AtomicBool>,
     tx: Sender<Request>,
     words: Arc<Mutex<Option<crate::tally::Tally>>>,
+    sync: Arc<OnceLock<crate::sync::Sync>>,
 }
 
 /// The history thread is the only writer of day files, so a fix made in the
@@ -32,10 +34,11 @@ pub struct Fix {
     pub edited: String,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Entry {
     pub start_ms: i64,
-    pub at: NaiveDateTime,
     pub text: String,
+    pub mac: Option<String>,
 }
 
 impl History {
@@ -53,7 +56,7 @@ impl History {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start_at(
+    pub(crate) fn start_at(
         enabled: bool,
         pill: Option<Sender<crate::pill::PillEvent>>,
         preferred: PathBuf,
@@ -72,6 +75,8 @@ impl History {
         let writer_words = words.clone();
         let writer_enabled = enabled.clone();
         let reload = tx.clone();
+        let sync = Arc::new(OnceLock::<crate::sync::Sync>::new());
+        let writer_sync = sync.clone();
         crate::qos::spawn("see-history", crate::qos::Class::Upkeep, move || {
             let mut backfill_due = !speed.exists();
             let cutoff = Local::now().timestamp_millis();
@@ -84,6 +89,9 @@ impl History {
                 None => resolve_root(&preferred, &fallback),
             };
             set_root(&writer_root, live);
+            if let Some(sync) = writer_sync.get() {
+                sync.poke();
+            }
             let waiter = Arc::new(AtomicBool::new(false));
             let mut counts = crate::tally::DayCounts::new();
             let mut load = || {
@@ -170,6 +178,9 @@ impl History {
                     Request::Replace(fix, reply) => {
                         let result = replace_entry(&locked_root(&writer_root), &fix);
                         if result.is_ok() {
+                            if let Some(sync) = writer_sync.get() {
+                                sync.poke();
+                            }
                             load();
                             crate::library::changed();
                         }
@@ -191,6 +202,9 @@ impl History {
                     result => result,
                 };
                 if let Ok(file) = filed {
+                    if let Some(sync) = writer_sync.get() {
+                        sync.poke();
+                    }
                     if let Some(path) = saved_audio {
                         if file.sync_data().is_ok() {
                             let _ = std::fs::remove_file(path);
@@ -243,6 +257,7 @@ impl History {
             enabled,
             tx,
             words,
+            sync,
         }
     }
 
@@ -278,7 +293,22 @@ impl History {
     }
 
     pub fn recent(&self, limit: usize) -> Vec<Entry> {
-        read_recent(&self.root(), limit)
+        read_recent(&self.root(), &self.synced(), limit)
+    }
+
+    pub(crate) fn attach_sync(&self, sync: crate::sync::Sync) {
+        let _ = self.sync.set(sync);
+    }
+
+    /// Dictations from other Macs, as the sync thread last read them. Empty
+    /// while history is off; this Mac's own past words stay readable.
+    pub(crate) fn synced(&self) -> Arc<[crate::sync::RemoteDay]> {
+        if !self.enabled() {
+            return Arc::from([]);
+        }
+        self.sync
+            .get()
+            .map_or_else(|| Arc::from([]), crate::sync::Sync::days)
     }
 
     pub fn root(&self) -> PathBuf {
@@ -295,6 +325,9 @@ impl History {
 
     pub fn set_enabled(&self, on: bool) {
         self.enabled.store(on, Ordering::Relaxed);
+        if let Some(sync) = self.sync.get() {
+            sync.poke();
+        }
         if on {
             let _ = self.tx.send(Request::Load);
         } else {
@@ -341,6 +374,7 @@ impl History {
             enabled: Arc::new(AtomicBool::new(false)),
             tx,
             words: Arc::new(Mutex::new(None)),
+            sync: Arc::new(OnceLock::new()),
         }
     }
 }
@@ -363,21 +397,50 @@ fn append_entry(root: &Path, at: DateTime<Local>, text: &str) -> io::Result<std:
     Ok(file)
 }
 
-fn read_recent(root: &Path, limit: usize) -> Vec<Entry> {
+pub(crate) fn read_recent(
+    root: &Path,
+    synced: &[crate::sync::RemoteDay],
+    limit: usize,
+) -> Vec<Entry> {
     if limit == 0 {
         return Vec::new();
     }
-    let days = day_files(root);
-    let mut entries = Vec::new();
-    for (date, path) in days.into_iter().take(14) {
-        let Ok(content) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        entries.extend(parse_day(date, &content));
+    let mut merged = Vec::new();
+    let mut seen = Seen::default();
+    let mut dates = HashSet::new();
+    for (date, path) in day_files(root) {
+        if dates.insert(date) && dates.len() > 14 {
+            break;
+        }
+        if let Some(content) = crate::shadow::read(&path).text() {
+            merged.extend(seen.fresh(&day_entries(date, &content)).cloned());
+        }
     }
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.start_ms));
-    entries.truncate(limit);
-    entries
+    for day in synced {
+        merged.extend(seen.fresh(&day.entries).cloned());
+    }
+    merged.sort_by_key(|entry| std::cmp::Reverse(entry.start_ms));
+    merged.truncate(limit);
+    merged
+}
+
+/// The dictations already read from an earlier file. The same one can sit in
+/// this Mac's file, in its conflict copy and in what another Mac published.
+/// Headings count whole seconds, so two in one file may share a start and
+/// both are real: only another file can hold a copy.
+#[derive(Default)]
+pub(crate) struct Seen(HashSet<i64>);
+
+impl Seen {
+    /// The entries of one file that no earlier file gave.
+    pub(crate) fn fresh<'a>(&mut self, file: &'a [Entry]) -> impl Iterator<Item = &'a Entry> {
+        let fresh: Vec<_> = file
+            .iter()
+            .filter(|entry| !self.0.contains(&entry.start_ms))
+            .collect();
+        self.0.extend(file.iter().map(|entry| entry.start_ms));
+        fresh.into_iter()
+    }
 }
 
 pub(crate) fn day_file_date(stem: &str) -> Option<NaiveDate> {
@@ -393,23 +456,36 @@ pub(crate) fn day_file_date(stem: &str) -> Option<NaiveDate> {
 }
 
 pub(crate) fn day_files(root: &Path) -> Vec<(NaiveDate, PathBuf)> {
-    let mut days = std::fs::read_dir(root)
+    sorted_days(std::fs::read_dir(root).into_iter().flatten().flatten())
+}
+
+pub(crate) fn list_day_files(root: &Path) -> io::Result<Vec<(NaiveDate, PathBuf)>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            files.push(entry);
+        }
+    }
+    Ok(sorted_days(files))
+}
+
+fn sorted_days(entries: impl IntoIterator<Item = std::fs::DirEntry>) -> Vec<(NaiveDate, PathBuf)> {
+    let mut days: Vec<_> = entries
         .into_iter()
-        .flatten()
-        .flatten()
         .filter_map(|entry| {
             let path = entry.path();
-            if path.extension().is_some_and(|extension| extension == "md") {
-                path.file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .and_then(day_file_date)
-                    .map(|date| (date, path))
-            } else {
-                None
+            if path.extension()? != "md" {
+                return None;
             }
+            day_file_date(path.file_stem()?.to_str()?).map(|date| (date, path))
         })
-        .collect::<Vec<_>>();
-    days.sort_by_key(|(date, _)| std::cmp::Reverse(*date));
+        .collect();
+    // Prefer the canonical file before conflict copies for the same date.
+    days.sort_by(|(a, first), (b, second)| {
+        b.cmp(a)
+            .then_with(|| first.file_stem().cmp(&second.file_stem()))
+    });
     days
 }
 
@@ -506,8 +582,8 @@ pub(crate) fn day_entries(date: NaiveDate, content: &str) -> Vec<Entry> {
         .map(|b| {
             let body = &content[b.body];
             Entry {
-                at: b.at.naive_local(),
                 start_ms: b.at.timestamp_millis(),
+                mac: None,
                 text: body.strip_suffix("\n\n").unwrap_or(body).to_owned(),
             }
         })
@@ -580,6 +656,7 @@ fn set_root(root: &Mutex<PathBuf>, path: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::NaiveDateTime;
     use chrono::TimeZone;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -693,14 +770,20 @@ mod tests {
         assert_eq!(history.refresh_words().unwrap().total().words, 1006);
         assert!(rx.try_recv().is_err());
         assert_eq!(history.words().unwrap().total().dictations, 3);
-        let entry = history
-            .recent(3)
+        // The synthetic appends can share a timestamp. Read the recorded text
+        // directly so this tally test does not depend on recents de-duplication.
+        let entry = day_files(&root)
             .into_iter()
+            .flat_map(|(date, path)| day_entries(date, &fs::read_to_string(path).unwrap()))
             .find(|entry| entry.text == "six seven")
             .unwrap();
         history
             .replace(Fix {
-                file: entry.at.date().to_string(),
+                file: Local
+                    .timestamp_millis_opt(entry.start_ms)
+                    .unwrap()
+                    .date_naive()
+                    .to_string(),
                 start_ms: entry.start_ms,
                 original: entry.text,
                 edited: vec!["word"; 5000].join(" "),
@@ -722,12 +805,18 @@ mod tests {
         append_entry(&root, local("2026-08-20", "09:10:11"), "första texten").unwrap();
         append_entry(&root, local("2026-08-20", "12:13:14"), "andra texten").unwrap();
 
-        let entries = read_recent(&root, 5);
+        let entries = read_recent(&root, &[], 5);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].text, "andra texten");
-        assert_eq!(entries[0].at.to_string(), "2026-08-20 12:13:14");
+        assert_eq!(
+            entries[0].start_ms,
+            local("2026-08-20", "12:13:14").timestamp_millis()
+        );
         assert_eq!(entries[1].text, "första texten");
-        assert_eq!(entries[1].at.to_string(), "2026-08-20 09:10:11");
+        assert_eq!(
+            entries[1].start_ms,
+            local("2026-08-20", "09:10:11").timestamp_millis()
+        );
     }
 
     #[test]
@@ -737,7 +826,7 @@ mod tests {
         append_entry(&root, local("2026-08-19", "08:00:00"), "middle").unwrap();
         append_entry(&root, local("2026-08-20", "07:00:00"), "new").unwrap();
 
-        let entries = read_recent(&root, 2);
+        let entries = read_recent(&root, &[], 2);
         assert_eq!(
             entries
                 .iter()
@@ -754,7 +843,7 @@ mod tests {
         let conflict = root.join("2026-10-13 2.md");
         fs::write(&canonical, "## 09:00:00\n\nFirst\n\n").unwrap();
         fs::write(&conflict, "## 10:00:00\n\nSecond\n\n").unwrap();
-        let entries = read_recent(&root, 2);
+        let entries = read_recent(&root, &[], 2);
         assert_eq!(
             entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
             ["Second", "First"]
@@ -902,6 +991,6 @@ mod tests {
         let root = temp_dir();
         let text = "Det här är ord för ord — på svenska.";
         append_entry(&root, local("2026-08-20", "12:00:00"), text).unwrap();
-        assert_eq!(read_recent(&root, 1)[0].text, text);
+        assert_eq!(read_recent(&root, &[], 1)[0].text, text);
     }
 }

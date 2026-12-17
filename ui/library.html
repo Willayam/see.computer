@@ -10,40 +10,43 @@
   <div class="app">
     <aside class="side">
       <div class="side-head">
-        <div class="brand"><span class="brand-dot"></span>see.computer</div>
+        <div class="titlebar" data-tauri-drag-region></div>
         <label class="search">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
-          <input id="search" type="search" placeholder="Search everything" autocomplete="off" spellcheck="false">
+          <input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
         </label>
-        <div class="filters" role="tablist" aria-label="Kind">
-          <button class="chip is-on" data-kind="all" role="tab">All</button>
-          <button class="chip" data-kind="dictation" role="tab">Dictations</button>
-          <button class="chip" data-kind="take" role="tab">Takes</button>
-          <button class="chip" data-kind="meeting" role="tab">Meetings</button>
-          <button class="chip" data-kind="dictionary" role="tab"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h8.5a1.5 1.5 0 0 1 1.5 1.5v9.5H4.5A1.5 1.5 0 0 1 3 12z"/><path d="M3 12a1.5 1.5 0 0 1 1.5-1.5H13M6 5.5h4"/></svg>Dictionary</button>
+        <div id="kinds" class="kinds" role="tablist" aria-label="Show" hidden>
+          <button class="kind is-on" data-kind="all" role="tab">All</button>
+          <button class="kind" data-kind="dictation" role="tab">Dictations</button>
+          <button class="kind" data-kind="take" role="tab">Recordings</button>
+          <button class="kind" data-kind="meeting" role="tab">Meetings</button>
+        </div>
+        <div class="dict-head">
+          <button class="foot-btn" data-kind="all"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>Library</button>
+          <button id="add-word" class="foot-btn" title="Add a word (⌘N)">Add word</button>
         </div>
       </div>
       <nav id="list" class="list" aria-label="Items"></nav>
       <div class="side-foot">
-        <span id="count" class="count"></span>
-        <div class="foot-actions">
-          <button id="add-word" class="foot-btn" title="Add a word (⌘N)">+ add word</button>
-          <button id="theme" class="foot-btn" title="Appearance">theme: auto</button>
-        </div>
+        <button class="foot-btn" data-kind="dictionary" aria-selected="false">Dictionary</button>
+        <button id="words-row" class="foot-btn" aria-selected="false">Statistics</button>
+        <button id="settings" class="foot-btn is-icon" title="Settings (⌘,)" aria-label="Settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h6.5M12.5 4.5H14M2 11.5h1.5M7.5 11.5H14"/><circle cx="10.5" cy="4.5" r="2"/><circle cx="5.5" cy="11.5" r="2"/></svg></button>
       </div>
     </aside>
 
-    <main id="detail" class="detail" tabindex="-1"></main>
+    <main class="main">
+      <div class="titlebar" data-tauri-drag-region></div>
+      <div id="detail" class="detail" tabindex="-1"></div>
+    </main>
   </div>
 
   <template id="t-row">
     <button class="row" role="option">
-      <span class="row-glyph"></span>
       <span class="row-main">
         <span class="row-title"></span>
         <span class="row-sub"></span>
       </span>
-      <span class="row-time"></span>
+      <span class="row-mark"></span>
     </button>
   </template>
 

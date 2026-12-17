@@ -85,6 +85,8 @@ enum Inner {
     Live {
         _stream: cpal::Stream,
         shared: Arc<Shared>,
+        device: cpal::DeviceId,
+        link: Link,
         device_rate: u32,
         channels: u16,
         liveness_timeout_ms: u64,
@@ -110,6 +112,91 @@ struct Shared {
 
 pub struct Armed(());
 
+/// What a microphone is connected through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Link {
+    BuiltIn,
+    Wired,
+    Bluetooth,
+    /// Virtual devices, a nearby iPhone, and anything new.
+    Other,
+}
+
+extern "C" {
+    fn see_mic_transport(uid: *const std::ffi::c_char) -> u32;
+}
+
+impl Link {
+    fn of(device: &cpal::DeviceId) -> Link {
+        let Ok(uid) = std::ffi::CString::new(device.id()) else {
+            return Link::Other;
+        };
+        match &unsafe { see_mic_transport(uid.as_ptr()) }.to_be_bytes() {
+            b"bltn" => Link::BuiltIn,
+            b"blue" | b"blea" => Link::Bluetooth,
+            b"usb " | b"thun" | b"dprt" | b"hdmi" | b"pci " | b"1394" => Link::Wired,
+            _ => Link::Other,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Link::BuiltIn => "builtin",
+            Link::Wired => "wired",
+            Link::Bluetooth => "bluetooth",
+            Link::Other => "other",
+        }
+    }
+
+    /// Where this microphone stands in line, lowest first. The system default
+    /// wins unless it is Bluetooth. AirPods stay the default while macOS has
+    /// their microphone switched off and they send only zeros, and a stream
+    /// held open on them keeps their sound at call quality. Only the default
+    /// may be a device the user had to set up as one, or one that was chosen
+    /// ahead of the default before and gave only silence.
+    fn rank(self, is_default: bool, silent: bool) -> Option<u8> {
+        match (self, is_default) {
+            (_, false) if silent => None,
+            (Link::Bluetooth, true) => Some(3),
+            (_, true) => Some(0),
+            (Link::Wired, false) => Some(1),
+            (Link::BuiltIn, false) => Some(2),
+            (Link::Bluetooth | Link::Other, false) => None,
+        }
+    }
+}
+
+/// Microphones that were chosen ahead of the system default and then gave
+/// only silence, such as the built-in one of a MacBook with its lid closed.
+/// They are passed over until the app restarts, so the default gets its turn.
+static SILENT: Mutex<Vec<cpal::DeviceId>> = Mutex::new(Vec::new());
+
+/// The microphone to dictate into.
+fn choose() -> Option<(cpal::Device, Link)> {
+    let host = cpal::default_host();
+    let default = host.default_input_device();
+    let default_id = default.as_ref().and_then(|device| device.id().ok());
+    let silent = SILENT.lock().unwrap_or_else(|error| error.into_inner());
+    let place = |device: cpal::Device| {
+        let id = device.id().ok()?;
+        let link = Link::of(&id);
+        let rank = link.rank(Some(&id) == default_id.as_ref(), silent.contains(&id))?;
+        Some((rank, device, link))
+    };
+    // Listing every device is slower, and the usual answer is the default.
+    let best = match default.and_then(place) {
+        Some((0, device, link)) => return Some((device, link)),
+        first => host
+            .input_devices()
+            .into_iter()
+            .flatten()
+            .filter_map(place)
+            .chain(first)
+            .min_by_key(|(rank, ..)| *rank),
+    };
+    best.map(|(_, device, link)| (device, link))
+}
+
 impl Mic {
     pub fn open(source: Source) -> Result<Mic, MicError> {
         match source {
@@ -131,14 +218,41 @@ impl Mic {
         }
     }
 
+    /// Readies the microphone for a dictation that is about to start. An open
+    /// stream stays on its device, so this is where the app follows the user
+    /// to another one.
     pub fn ensure_live(&mut self) -> Result<(), MicError> {
-        if self.is_live() {
+        let chosen = choose().and_then(|(device, _)| device.id().ok());
+        let moved = match &self.inner {
+            Inner::Replay { .. } => false,
+            Inner::Live { device, .. } => chosen.is_some_and(|chosen| chosen != *device),
+        };
+        if self.is_live() && !moved {
             return Ok(());
         }
         let (inner, resampler) = open_live()?;
         self.inner = inner;
         self.resampler = Some(resampler);
         Ok(())
+    }
+
+    /// Tells the next choice that this microphone gave a whole dictation of
+    /// silence. The system default is the last resort and is never ruled out.
+    pub fn gave_silence(&self) {
+        if let Inner::Live { device, .. } = &self.inner {
+            let mut silent = SILENT.lock().unwrap_or_else(|error| error.into_inner());
+            if !silent.contains(device) {
+                silent.push(device.clone());
+            }
+        }
+    }
+
+    /// What the open microphone is connected through, for the event log.
+    pub fn link(&self) -> &'static str {
+        match &self.inner {
+            Inner::Replay { .. } => "file",
+            Inner::Live { link, .. } => link.name(),
+        }
     }
 
     pub fn is_live(&self) -> bool {
@@ -254,8 +368,10 @@ impl Mic {
 
 fn open_live() -> Result<(Inner, StreamingResampler), MicError> {
     static NEXT_STREAM: AtomicU64 = AtomicU64::new(1);
-    let host = cpal::default_host();
-    let device = host.default_input_device().ok_or(MicError::NoInputDevice)?;
+    let (device, link) = choose().ok_or(MicError::NoInputDevice)?;
+    let id = device
+        .id()
+        .map_err(|error| MicError::Stream(error.to_string()))?;
     let config = device
         .default_input_config()
         .map_err(|error| MicError::Stream(error.to_string()))?;
@@ -329,6 +445,8 @@ fn open_live() -> Result<(Inner, StreamingResampler), MicError> {
         Inner::Live {
             _stream: stream,
             shared,
+            device: id,
+            link,
             device_rate,
             channels,
             liveness_timeout_ms,
@@ -596,6 +714,35 @@ mod tests {
             downmix(&[1.0, 0.0, 0.5, 0.5, -1.0, 1.0], 2),
             vec![0.5, 0.5, 0.0]
         );
+    }
+
+    #[test]
+    fn a_bluetooth_default_gives_way_to_a_wired_or_built_in_microphone() {
+        let best = |mics: &[(Link, bool)]| {
+            mics.iter()
+                .filter_map(|&(link, is_default)| Some((link.rank(is_default, false)?, link)))
+                .min_by_key(|(rank, _)| *rank)
+                .map(|(_, link)| link)
+        };
+        let airpods = (Link::Bluetooth, true);
+        assert_eq!(
+            best(&[airpods, (Link::BuiltIn, false), (Link::Wired, false)]),
+            Some(Link::Wired)
+        );
+        assert_eq!(
+            best(&[airpods, (Link::Other, false), (Link::BuiltIn, false)]),
+            Some(Link::BuiltIn)
+        );
+        assert_eq!(
+            best(&[airpods, (Link::Other, false)]),
+            Some(Link::Bluetooth)
+        );
+        assert_eq!(
+            best(&[(Link::Wired, false), (Link::Other, true)]),
+            Some(Link::Other)
+        );
+        assert_eq!(Link::BuiltIn.rank(false, true), None);
+        assert_eq!(Link::Bluetooth.rank(true, true), Some(3));
     }
 
     #[test]
