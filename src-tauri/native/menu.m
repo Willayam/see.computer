@@ -5,7 +5,6 @@
 // takes mouse events without ever becoming key, so the app the user is
 // dictating into keeps its focus and the synthetic Command+V still lands there.
 #import <AppKit/AppKit.h>
-#import <QuartzCore/QuartzCore.h>
 
 void see_readback_app_terminated(int pid);
 
@@ -18,12 +17,12 @@ void see_watch_app_termination(void) {
         }];
 }
 
-void see_library_close_on_command_q(void) {
+void see_windows_close_on_command_q(void) {
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
         NSWindow *window = NSApp.keyWindow;
         if (event.keyCode == 12 && flags == NSEventModifierFlagCommand &&
-            [window.title isEqualToString:@"Library"]) {
+            [@[ @"Library", @"Settings" ] containsObject:window.title]) {
             [window close];
             return nil;
         }
@@ -34,39 +33,43 @@ void see_library_close_on_command_q(void) {
 typedef struct {
     const char *id;
     const char *label;
-    int kind;
+    const char *note;
     const char *symbol;
+    int kind;
 } SeeMenuRow;
 
 enum {
     SeeRowItem = 0,
-    SeeRowLine = 1,
+    SeeRowLatest = 1,
     SeeRowHint = 2,
     SeeRowSeparator = 3,
-    SeeRowSubmenu = 4,
-    SeeRowDisclosure = 5
+    SeeRowRecent = 4,
+    SeeRowFooter = 5
 };
 
 typedef void (*SeeMenuPick)(const char *);
 void see_menu_pick(NSString *identifier);
 
-static const CGFloat kPanelWidth = 268.0;
-static const CGFloat kSubmenuWidth = 210.0;
+static const CGFloat kPanelWidth = 300.0;
 static const CGFloat kItemHeight = 28.0;
 static const CGFloat kHintHeight = 22.0;
-/// The stats header, and the speed bars inside it that wait for a wpm.
-static const CGFloat kHeaderHeight = 204.0;
-static const CGFloat kHeaderSpeedHeight = 74.0;
 static const CGFloat kSeparatorHeight = 11.0;
+static const CGFloat kFooterHeight = 30.0;
+static const CGFloat kMoreWidth = 30.0;
 static const CGFloat kPadding = 8.0;
-// One label column for every row, checked or not, so the left edge of the
-// panel reads as a single line and the glyph hangs beside it.
-static const CGFloat kTextLeft = 26.0;
-static const CGFloat kTextRight = 8.0;
+// One left edge for every row. Glyphs share a column there, as wide as the
+// widest of them, so the text beside them has one edge too.
+static const CGFloat kTextLeft = 10.0;
+static const CGFloat kSymbolCenter = 19.0;
+static const CGFloat kSymbolLeft = 35.0;
+static const CGFloat kTextRight = 10.0;
 static const CGFloat kSingleLine = 17.0;
-// A dictation can be a paragraph. Three lines is where a row stops being a
-// row, so the rest is an ellipsis.
-static const NSInteger kMaxItemLines = 3;
+static const CGFloat kCaptionHeight = 15.0;
+static const CGFloat kLatestInset = 9.0;
+static const CGFloat kLatestGap = 6.0;
+// The newest dictation is the one people come back for, so it gets enough
+// lines to recognise. The rest is an ellipsis; the whole text is copied.
+static const NSInteger kMaxLatestLines = 5;
 static const CGFloat kCornerRadius = 18.0;
 static const CGFloat kMenuBarGap = 6.0;
 
@@ -84,13 +87,19 @@ static const CGFloat kMenuBarGap = 6.0;
 
 @interface SeeMenuRowView : NSView
 @property(copy) NSString *rowId;
-@property(strong) NSTextField *label;
-@property(strong) NSImageView *check;
-@property(strong) NSImageView *disclosure;
-@property(strong) NSColor *restingColor;
+// What a recent row shows at rest, and the copy glyph that takes its place
+// under the pointer.
+@property(strong) NSView *note;
+@property(strong) NSView *action;
+// Set on the button that opens a menu instead of being a pick itself: pairs
+// of an id and its title.
+@property(copy) NSArray<NSArray<NSString *> *> *menuItems;
 @property(nonatomic, assign) BOOL highlighted;
-@property(nonatomic, assign) BOOL opensSubmenu;
 @end
+
+// True while the three-dot menu tracks the pointer. A redraw then would free
+// the button the menu is still running inside, so the panel waits.
+static BOOL gMenuOpen = NO;
 
 @implementation SeeMenuRowView {
     NSTrackingArea *_tracking;
@@ -115,17 +124,15 @@ static const CGFloat kMenuBarGap = 6.0;
 
 - (void)setHighlighted:(BOOL)highlighted {
     _highlighted = highlighted;
-    NSColor *color = highlighted ? NSColor.selectedMenuItemTextColor : self.restingColor;
-    self.label.textColor = color;
-    self.check.contentTintColor = color;
-    self.disclosure.contentTintColor = color;
+    if (self.action) {
+        self.action.hidden = !highlighted;
+        self.note.hidden = highlighted;
+    }
     self.needsDisplay = YES;
 }
 
 - (void)mouseEntered:(NSEvent *__unused)event {
-    if (!self.rowId) return;
-    self.highlighted = YES;
-    if (self.opensSubmenu) see_menu_pick(self.rowId);
+    if (self.rowId) self.highlighted = YES;
 }
 
 - (void)mouseExited:(NSEvent *__unused)event {
@@ -134,10 +141,10 @@ static const CGFloat kMenuBarGap = 6.0;
 
 - (void)drawRect:(NSRect __unused)dirty {
     if (!self.highlighted) return;
-    NSBezierPath *fill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0, 1)
-                                                        xRadius:7
-                                                        yRadius:7];
-    [[NSColor.controlAccentColor colorWithAlphaComponent:0.85] setFill];
+    NSBezierPath *fill = [NSBezierPath bezierPathWithRoundedRect:self.bounds
+                                                        xRadius:kCornerRadius - kPadding
+                                                        yRadius:kCornerRadius - kPadding];
+    [[NSColor.labelColor colorWithAlphaComponent:0.08] setFill];
     [fill fill];
 }
 
@@ -153,18 +160,46 @@ static const CGFloat kMenuBarGap = 6.0;
 }
 
 - (void)mouseUp:(NSEvent *__unused)event {
-    if (!self.rowId) return;
-    extern void see_menu_pick(NSString *identifier);
-    see_menu_pick(self.rowId);
+    [self accessibilityPerformPress];
+}
+
+- (BOOL)accessibilityPerformPress {
+    if (!self.rowId) return NO;
+    if (!self.menuItems) {
+        see_menu_pick(self.rowId);
+        return YES;
+    }
+    // Two rare actions do not earn a second panel. This menu is modal like
+    // any other, but it is on screen for a moment and takes no focus.
+    NSMenu *menu = [[NSMenu alloc] init];
+    menu.autoenablesItems = NO;
+    for (NSArray<NSString *> *item in self.menuItems) {
+        if (item.firstObject.length == 0 && [item.lastObject isEqualToString:@"-"]) {
+            [menu addItem:[NSMenuItem separatorItem]];
+            continue;
+        }
+        NSMenuItem *entry = [menu addItemWithTitle:item.lastObject
+                                            action:@selector(pickMenuItem:)
+                                     keyEquivalent:@""];
+        entry.target = self;
+        entry.representedObject = item.firstObject;
+        entry.enabled = item.firstObject.length > 0;
+    }
+    self.highlighted = NO;
+    gMenuOpen = YES;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:self];
+    gMenuOpen = NO;
+    return YES;
+}
+
+- (void)pickMenuItem:(NSMenuItem *)item {
+    see_menu_pick(item.representedObject);
 }
 @end
 
 static SeeMenuPanel *gPanel = nil;
 static NSView *gShell = nil;
 static NSView *gBody = nil;
-static SeeMenuPanel *gSubmenuPanel = nil;
-static NSView *gSubmenuShell = nil;
-static NSView *gSubmenuBody = nil;
 static SeeMenuPick gPick = NULL;
 static id gGlobalMonitor = nil;
 static id gLocalMonitor = nil;
@@ -176,6 +211,14 @@ void see_menu_pick(NSString *identifier) {
     if (!gPick) return;
     NSString *held = [identifier copy];
     dispatch_async(dispatch_get_main_queue(), ^{ gPick(held.UTF8String); });
+}
+
+static NSFont *item_font(void) {
+    return [NSFont systemFontOfSize:13];
+}
+
+static NSFont *note_font(void) {
+    return [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
 }
 
 static NSTextField *label_field(NSString *text, NSFont *font, NSColor *color,
@@ -199,234 +242,17 @@ static NSTextField *label_field(NSString *text, NSFont *font, NSColor *color,
     return field;
 }
 
-typedef struct {
-    int present;
-    uint64_t total, previous, delta;
-    double wpm, times_typing, progress;
-    int level_index;
-    const char *since_label, *today_label, *saved_label, *level_title, *level_detail;
-} SeeMenuHeader;
-
-static SeeMenuHeader gHeader;
-static NSString *gSinceLabel, *gTodayLabel, *gSavedLabel, *gLevelTitle, *gLevelDetail;
-static BOOL gOpeningHeader;
-
-void see_menu_set_header(const SeeMenuHeader *header) {
-    gHeader = header ? *header : (SeeMenuHeader){0};
-    gSinceLabel = header ? @(header->since_label) : @"";
-    gTodayLabel = header ? @(header->today_label) : @"";
-    gSavedLabel = header ? @(header->saved_label) : @"";
-    gLevelTitle = header ? @(header->level_title) : @"";
-    gLevelDetail = header ? @(header->level_detail) : @"";
-}
-
-static NSString *header_number(uint64_t value) {
-    NSNumberFormatter *formatter = [[NSNumberFormatter alloc] init];
-    formatter.numberStyle = NSNumberFormatterDecimalStyle;
-    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US"];
-    return [formatter stringFromNumber:@(value)];
-}
-
-@interface SeeMenuHeaderView : NSView
-@end
-
-@implementation SeeMenuHeaderView
-- (BOOL)isFlipped { return YES; }
-
-- (void)text:(NSString *)text x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width
-        size:(CGFloat)size weight:(NSFontWeight)weight color:(NSColor *)color {
-    if (!text.length) return;
-    NSTextField *field = label_field(text, [NSFont monospacedDigitSystemFontOfSize:size weight:weight], color, 1);
-    field.frame = NSMakeRect(x, y, width, size + 5);
-    [self addSubview:field];
-}
-
-- (void)viewDidChangeEffectiveAppearance {
-    [super viewDidChangeEffectiveAppearance];
-    if (!self.layer) return;
-    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-        NSMutableArray<CALayer *> *layers = [NSMutableArray arrayWithObject:self.layer];
-        while (layers.count) {
-            CALayer *layer = layers.lastObject;
-            [layers removeLastObject];
-            if ([layer isKindOfClass:CATextLayer.class]) ((CATextLayer *)layer).foregroundColor = NSColor.labelColor.CGColor;
-            NSColor *background = [layer valueForKey:@"seeBackground"];
-            if (background) layer.backgroundColor = background.CGColor;
-            NSColor *stroke = [layer valueForKey:@"seeStroke"];
-            if (stroke) ((CAShapeLayer *)layer).strokeColor = stroke.CGColor;
-            [layers addObjectsFromArray:layer.sublayers ?: @[]];
-        }
-    }];
-}
-
-- (void)build:(BOOL)opening {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [self.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
-    self.wantsLayer = YES;
-    self.layer.sublayers = nil;
-    BOOL motion = opening && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-    NSColor *accent = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
-        BOOL dark = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
-        return dark ? [NSColor colorWithSRGBRed:90/255.0 green:200/255.0 blue:250/255.0 alpha:1] : [NSColor colorWithSRGBRed:26/255.0 green:166/255.0 blue:228/255.0 alpha:1];
-    }];
-    NSColor *accentInk = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
-        BOOL dark = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
-        return dark ? accent : [NSColor colorWithSRGBRed:10/255.0 green:127/255.0 blue:180/255.0 alpha:1];
-    }];
-    [self text:gSinceLabel
-             x:8 y:7 width:160 size:11 weight:NSFontWeightRegular color:NSColor.secondaryLabelColor];
-    if (gTodayLabel.length) {
-        NSTextField *todayField = label_field(gTodayLabel, [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium], NSColor.labelColor, 1);
-        todayField.alignment = NSTextAlignmentRight;
-        todayField.frame = NSMakeRect(160, 7, 84, 16);
-        [self addSubview:todayField];
-    }
-
-    NSString *digits = [NSString stringWithFormat:@"%llu", (unsigned long long)gHeader.total];
-    NSString *gainText = gHeader.delta ? [@"+" stringByAppendingString:header_number(gHeader.delta)] : @"";
-    CGFloat gainWidth = gainText.length ? [gainText sizeWithAttributes:@{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightSemibold]}].width + 4 : 0;
-    CGFloat size = MIN(32, (236 - 51 - gainWidth - ((digits.length - 1) / 3) * 8) / (digits.length * .62));
-    CGFloat h = 38, digitWidth = size * .62, x = 8;
-    uint64_t place = 1;
-    for (NSUInteger i = 1; i < digits.length; i++) place *= 10;
-    for (NSUInteger i = 0; i < digits.length; i++) {
-        if (i && (digits.length - i) % 3 == 0) {
-            [self text:@"," x:x y:25 width:9 size:size weight:NSFontWeightSemibold color:NSColor.labelColor];
-            x += 8;
-        }
-        NSView *wheel = [[NSView alloc] initWithFrame:NSMakeRect(x, 25, digitWidth, h)];
-        wheel.wantsLayer = YES;
-        wheel.layer.masksToBounds = YES;
-        wheel.layer.geometryFlipped = YES;
-        [self addSubview:wheel];
-        // The extra zero makes the 9-to-0 seam identical on either side of a wrap.
-        CALayer *strip = [CALayer layer];
-        strip.frame = CGRectMake(0, 0, digitWidth, h * 11);
-        [wheel.layer addSublayer:strip];
-        NSFont *font = [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightSemibold];
-        for (int n = 0; n <= 10; n++) {
-            CATextLayer *text = [CATextLayer layer];
-            text.frame = CGRectMake(0, n * h, digitWidth, h);
-            text.string = [NSString stringWithFormat:@"%d", n % 10];
-            text.font = (__bridge CFTypeRef)font;
-            text.fontSize = size;
-            [self.effectiveAppearance performAsCurrentDrawingAppearance:^{ text.foregroundColor = NSColor.labelColor.CGColor; }];
-            text.contentsScale = NSScreen.mainScreen.backingScaleFactor;
-            text.alignmentMode = kCAAlignmentCenter;
-            [strip addSublayer:text];
-        }
-        double final = (gHeader.total / place) % 10;
-        strip.transform = CATransform3DMakeTranslation(0, -final * h, 0);
-        if (motion && gHeader.total / place != gHeader.previous / place) {
-            NSMutableArray *values = [NSMutableArray array];
-            for (int frame = 0; frame <= 120; frame++) {
-                double t = frame / 120.0;
-                double value = gHeader.previous + (gHeader.total - gHeader.previous) * (1 - pow(1 - t, 4));
-                double quotient = floor(value / place);
-                double carry = place == 1 ? value - floor(value) : MAX(0, fmod(value, place) - (place - 1));
-                [values addObject:@(-(fmod(quotient, 10) + carry) * h)];
-            }
-            CAKeyframeAnimation *roll = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.y"];
-            roll.values = values;
-            roll.calculationMode = kCAAnimationDiscrete;
-            roll.duration = 1;
-            [strip addAnimation:roll forKey:@"roll"];
-        }
-        x += digitWidth;
-        place /= 10;
-    }
-    [self text:@"words" x:x+4 y:39 width:52 size:14 weight:NSFontWeightMedium color:NSColor.secondaryLabelColor];
-    if (gHeader.delta) {
-        NSString *gain = gainText;
-        NSTextField *field = label_field(gain, [NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightSemibold], accentInk, 1);
-        CGFloat available = MAX(0, 244 - x - 51);
-        field.frame = NSMakeRect(x + 51, 39, available, 19);
-        field.alignment = NSTextAlignmentRight;
-        [self addSubview:field];
-    }
-    // Until a minute of speech gives a speed, the level row moves up into its place.
-    BOOL hasSpeed = gHeader.wpm >= 0;
-    CGFloat top = hasSpeed ? 0 : kHeaderSpeedHeight;
-    double scale = MAX(130, gHeader.wpm);
-    for (int row = 0; hasSpeed && row < 2; row++) {
-        CGFloat y = 77 + row * 20;
-        [self text:row ? @"Typing" : @"You" x:8 y:y width:42 size:11 weight:NSFontWeightRegular color:NSColor.secondaryLabelColor];
-        CALayer *track = [CALayer layer];
-        track.frame = CGRectMake(52, y+4, 132, 8);
-        track.cornerRadius = 4;
-        [track setValue:[NSColor.labelColor colorWithAlphaComponent:.07] forKey:@"seeBackground"];
-        track.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:.07].CGColor;
-        [self.layer addSublayer:track];
-        CALayer *fill = [CALayer layer];
-        fill.anchorPoint = CGPointMake(0, .5);
-        double width = 132 * (row ? 40 : MAX(0, gHeader.wpm)) / scale;
-        fill.bounds = CGRectMake(0, 0, width, 8);
-        fill.position = CGPointMake(0, 4);
-        fill.cornerRadius = 4;
-        [fill setValue:(row ? [NSColor.labelColor colorWithAlphaComponent:.25] : accent) forKey:@"seeBackground"];
-        fill.backgroundColor = (row ? [NSColor.labelColor colorWithAlphaComponent:.25] : accent).CGColor;
-        [track addSublayer:fill];
-        if (!row && motion) {
-            CABasicAnimation *grow = [CABasicAnimation animationWithKeyPath:@"transform.scale.x"];
-            grow.fromValue = @0;
-            grow.toValue = @1;
-            grow.duration = .5;
-            grow.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-            [fill addAnimation:grow forKey:@"grow"];
-        }
-        [self text:row ? @"40 wpm" : [NSString stringWithFormat:@"%.0f wpm", gHeader.wpm] x:188 y:y width:58 size:11 weight:NSFontWeightMedium color:row ? NSColor.secondaryLabelColor : accentInk];
-    }
-    if (hasSpeed) {
-        [self text:[NSString stringWithFormat:@"%.1fx faster than typing", gHeader.times_typing] x:8 y:124 width:136 size:11 weight:NSFontWeightRegular color:NSColor.secondaryLabelColor];
-    }
-    if (gSavedLabel.length) {
-        NSTextField *saved = label_field(gSavedLabel, [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, 1);
-        saved.alignment = NSTextAlignmentRight;
-        saved.frame = NSMakeRect(140, 124, 106, 16);
-        [self addSubview:saved];
-    }
-
-    CGPathRef circle = CGPathCreateWithEllipseInRect(CGRectMake(0, 0, 32, 32), NULL);
-    for (int i = 0; i < 2; i++) {
-        CAShapeLayer *ring = [CAShapeLayer layer];
-        ring.frame = CGRectMake(10, 151 - top, 32, 32);
-        ring.path = circle;
-        ring.fillColor = NSColor.clearColor.CGColor;
-        [ring setValue:(i ? accentInk : [NSColor.labelColor colorWithAlphaComponent:.12]) forKey:@"seeStroke"];
-        ring.strokeColor = (i ? accentInk : [NSColor.labelColor colorWithAlphaComponent:.12]).CGColor;
-        ring.lineWidth = 2.5;
-        ring.strokeEnd = i ? gHeader.progress : 1;
-        // Start progress at twelve o'clock in the flipped header.
-        ring.transform = CATransform3DMakeRotation(-M_PI_2, 0, 0, 1);
-        [self.layer addSublayer:ring];
-    }
-    CGPathRelease(circle);
-    NSArray *symbols = @[@"circle.dotted", @"doc.text", @"doc.on.doc", @"book.closed", @"book", @"book.closed.fill", @"books.vertical", @"books.vertical.fill"];
-    NSImageView *badge = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbols[MIN(7, MAX(0, gHeader.level_index))] accessibilityDescription:nil]];
-    badge.frame = NSMakeRect(17, 158 - top, 18, 18);
-    badge.contentTintColor = NSColor.labelColor;
-    [self addSubview:badge];
-    [self text:gLevelTitle x:54 y:150 - top width:185 size:12 weight:NSFontWeightSemibold color:NSColor.labelColor];
-    [self text:gLevelDetail x:54 y:168 - top width:185 size:11 weight:NSFontWeightRegular color:NSColor.secondaryLabelColor];
-    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(6, 196 - top, 240, 1)];
-    line.boxType = NSBoxSeparator;
-    [self addSubview:line];
-    [self setAccessibilityElement:YES];
-    [self setAccessibilityRole:NSAccessibilityGroupRole];
-    NSString *speed = hasSpeed ? [NSString stringWithFormat:@"%.0f words per minute, %.1f times typing speed", gHeader.wpm, gHeader.times_typing] : @"";
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    for (NSString *part in @[gSinceLabel, [NSString stringWithFormat:@"%@ words", header_number(gHeader.total)],
-                             gTodayLabel, speed, gSavedLabel, gLevelTitle, gLevelDetail]) {
-        if (part.length) [parts addObject:part];
-    }
-    [self setAccessibilityLabel:[parts componentsJoinedByString:@". "]];
-    [CATransaction commit];
-}
-@end
-
-static NSFont *item_font(void) {
-    return [NSFont systemFontOfSize:13];
+/// A symbol at its own size. Symbols differ in width, and an image view made
+/// smaller than one shrinks it, which thins its lines beside the others.
+static NSImageView *symbol_view(NSString *name, CGFloat size, NSColor *color, CGFloat x, CGFloat y) {
+    NSImageView *view = [NSImageView
+        imageViewWithImage:[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil]];
+    view.symbolConfiguration =
+        [NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightMedium];
+    view.contentTintColor = color;
+    view.imageScaling = NSImageScaleNone;
+    view.frame = NSMakeRect(x - 12, y - 12, 24, 24);
+    return view;
 }
 
 static CGFloat item_line_height(void) {
@@ -434,144 +260,204 @@ static CGFloat item_line_height(void) {
     return ceil(font.ascender - font.descender + font.leading);
 }
 
-/// How tall an item's label wraps, up to [`kMaxItemLines`] lines. Measured 4pt
-/// narrower than the field it lands in, because the cell insets its text and a
-/// line counted short would be the one the frame clips.
-static CGFloat item_text_height(NSString *text, CGFloat width) {
+/// How tall the newest dictation wraps, up to [`kMaxLatestLines`] lines.
+/// Measured 4pt narrower than the field it lands in, because the cell insets
+/// its text and a line counted short would be the one the frame clips.
+static CGFloat latest_text_height(NSString *text) {
     CGFloat line = item_line_height();
-    CGFloat textWidth = width - kPadding * 2 - kTextLeft - kTextRight - 4;
+    CGFloat textWidth = kPanelWidth - kPadding * 2 - kTextLeft - kTextRight - 4;
     NSRect box = [text boundingRectWithSize:NSMakeSize(textWidth, CGFLOAT_MAX)
                                     options:NSStringDrawingUsesLineFragmentOrigin
                                  attributes:@{NSFontAttributeName : item_font()}];
-    CGFloat lines = MAX(1.0, MIN(round(NSHeight(box) / line), (CGFloat)kMaxItemLines));
+    CGFloat lines = MAX(1.0, MIN(round(NSHeight(box) / line), (CGFloat)kMaxLatestLines));
     return lines * line;
 }
 
-static CGFloat row_height(const SeeMenuRow *row, CGFloat width) {
+static CGFloat row_height(const SeeMenuRow *row) {
     switch (row->kind) {
         case SeeRowSeparator: return kSeparatorHeight;
         case SeeRowHint: return kHintHeight;
-        case SeeRowLine: return kItemHeight;
-        // A one-line item keeps the height it always had; a wrapped one grows
-        // by what it wraps, and the panel is the sum either way.
-        default:
-            return MAX(kItemHeight,
-                       item_text_height(@(row->label), width) + kItemHeight - kSingleLine);
+        case SeeRowFooter: return kFooterHeight;
+        case SeeRowLatest:
+            return latest_text_height(@(row->label)) + kLatestGap + kCaptionHeight + kLatestInset * 2;
+        default: return kItemHeight;
     }
 }
 
-static CGFloat fill_body(NSView *body, CGFloat width, const SeeMenuRow *rows, int count) {
-    CGFloat height = kPadding * 2;
-    for (int i = 0; i < count; i++) height += row_height(&rows[i], width);
+static NSTextField *hint_field(NSString *text) {
+    NSFont *font = [NSFont systemFontOfSize:11];
+    NSTextField *field = label_field(text, font, NSColor.secondaryLabelColor, 1);
+    NSRange globe = [text rangeOfString:@"🌐"];
+    if (globe.location == NSNotFound) return field;
+    NSImageSymbolConfiguration *config = [[NSImageSymbolConfiguration
+        configurationWithPointSize:11 weight:NSFontWeightRegular]
+        configurationByApplyingConfiguration:[NSImageSymbolConfiguration
+            configurationWithPaletteColors:@[NSColor.secondaryLabelColor]]];
+    NSTextAttachment *key = [[NSTextAttachment alloc] init];
+    key.image = [[NSImage imageWithSystemSymbolName:@"globe" accessibilityDescription:@"Globe"]
+        imageWithSymbolConfiguration:config];
+    NSMutableAttributedString *styled = [[NSMutableAttributedString alloc]
+        initWithString:text
+            attributes:@{NSFontAttributeName : font,
+                         NSForegroundColorAttributeName : NSColor.secondaryLabelColor}];
+    [styled replaceCharactersInRange:globe
+                withAttributedString:[NSAttributedString attributedStringWithAttachment:key]];
+    field.attributedStringValue = styled;
+    return field;
+}
 
-    BOOL header = body == gBody && gHeader.present;
-    CGFloat headerHeight = gHeader.wpm >= 0 ? kHeaderHeight : kHeaderHeight - kHeaderSpeedHeight;
-    if (header) height += headerHeight;
-    body.frame = NSMakeRect(0, 0, width, height);
-    static SeeMenuHeaderView *cachedHeader;
-    static NSString *cachedValues;
-    NSString *values = [NSString stringWithFormat:@"%@/%@/%@/%@/%@/%@/%@/%@", @(gHeader.total), @(gHeader.previous), @(gHeader.delta), gSinceLabel, gTodayLabel, gSavedLabel, gLevelTitle, gLevelDetail];
-    values = [values stringByAppendingFormat:@"/%@/%@/%@", @(gHeader.wpm), @(gHeader.times_typing), @(gHeader.progress)];
-    values = [values stringByAppendingFormat:@"/%d", gHeader.level_index];
-    BOOL reuse = !gOpeningHeader && [cachedValues isEqualToString:values];
-    [body.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
-    CGFloat y = height - kPadding;
-    if (header) {
-        NSRect headerFrame = NSMakeRect(kPadding, y - headerHeight, width - kPadding * 2, headerHeight);
-        SeeMenuHeaderView *view = reuse ? cachedHeader : [[SeeMenuHeaderView alloc] initWithFrame:headerFrame];
-        view.frame = headerFrame;
-        cachedHeader = view;
-        cachedValues = values;
-        [body addSubview:view];
-        if (!reuse) [view build:gOpeningHeader];
-        y -= headerHeight;
+/// The newest dictation: its words, then when it was said and what a click does.
+static void fill_latest(SeeMenuRowView *view, NSString *text, NSString *note) {
+    CGFloat width = NSWidth(view.frame) - kTextLeft - kTextRight;
+    CGFloat height = latest_text_height(text);
+    NSTextField *words = label_field(text, item_font(), NSColor.labelColor, kMaxLatestLines);
+    words.frame = NSMakeRect(kTextLeft, NSHeight(view.frame) - kLatestInset - height, width, height);
+    [view addSubview:words];
+
+    NSTextField *copy = label_field(@"Copy", [NSFont systemFontOfSize:11 weight:NSFontWeightMedium],
+                                    NSColor.labelColor, 1);
+    [copy sizeToFit];
+    CGFloat copyWidth = NSWidth(copy.frame);
+    CGFloat right = NSWidth(view.frame) - kTextRight;
+    copy.frame = NSMakeRect(right - copyWidth, kLatestInset, copyWidth, kCaptionHeight);
+    [view addSubview:copy];
+    [view addSubview:symbol_view(@"doc.on.doc", 10, NSColor.labelColor, right - copyWidth - 11,
+                                 kLatestInset + kCaptionHeight / 2)];
+
+    NSTextField *when = label_field(note, note_font(), NSColor.secondaryLabelColor, 1);
+    when.frame = NSMakeRect(kTextLeft, kLatestInset, width - copyWidth - 24, kCaptionHeight);
+    [view addSubview:when];
+}
+
+/// One line of an older item, with its time at the right edge.
+static void fill_recent(SeeMenuRowView *view, NSString *text, NSString *note, NSString *symbol) {
+    CGFloat width = NSWidth(view.frame), height = NSHeight(view.frame);
+    NSTextField *when = label_field(note, note_font(), NSColor.secondaryLabelColor, 1);
+    [when sizeToFit];
+    CGFloat whenWidth = NSWidth(when.frame);
+    when.frame = NSMakeRect(width - kTextRight - whenWidth, (height - kCaptionHeight) / 2,
+                            whenWidth, kCaptionHeight);
+    [view addSubview:when];
+    view.note = when;
+    // A meeting opens in the Library, so its row promises no copy.
+    if (![symbol isEqualToString:@"person.2.fill"]) {
+        view.action = symbol_view(@"doc.on.doc", 11, NSColor.labelColor, width - kTextRight - 7,
+                                  height / 2);
+        view.action.hidden = YES;
+        [view addSubview:view.action];
     }
+
+    CGFloat left = symbol ? kSymbolLeft : kTextLeft;
+    if (symbol) {
+        [view addSubview:symbol_view(symbol, 11, NSColor.secondaryLabelColor, kSymbolCenter,
+                                     height / 2)];
+    }
+    NSTextField *words = label_field(text, item_font(), NSColor.labelColor, 1);
+    words.frame = NSMakeRect(left, (height - kSingleLine) / 2,
+                             NSMinX(when.frame) - left - 12, kSingleLine);
+    [view addSubview:words];
+}
+
+static void fill_item(SeeMenuRowView *view, NSString *text, NSString *symbol) {
+    CGFloat height = NSHeight(view.frame);
+    CGFloat left = symbol ? kSymbolLeft : kTextLeft;
+    if (symbol) {
+        NSColor *color = NSColor.secondaryLabelColor;
+        if ([symbol hasPrefix:@"exclamationmark"]) color = NSColor.systemOrangeColor;
+        if ([symbol hasPrefix:@"stop"]) color = NSColor.systemRedColor;
+        [view addSubview:symbol_view(symbol, 12, color, kSymbolCenter, height / 2)];
+    }
+    NSTextField *words = label_field(text, item_font(), NSColor.labelColor, 1);
+    words.frame = NSMakeRect(left, (height - kSingleLine) / 2,
+                             NSWidth(view.frame) - left - kTextRight, kSingleLine);
+    [view addSubview:words];
+}
+
+/// The last line: the word counts, which open Statistics, and a button for the
+/// actions too rare to have a row. `note` holds one line for each of those, an
+/// id and a title with a tab between them. A title without an id is a heading,
+/// and `-` without one is a hairline.
+static void add_footer(const SeeMenuRow *row, CGFloat y, CGFloat h) {
+    CGFloat right = kPanelWidth - kPadding;
+    SeeMenuRowView *more =
+        [[SeeMenuRowView alloc] initWithFrame:NSMakeRect(right - kMoreWidth, y, kMoreWidth, h)];
+    NSMutableArray<NSArray<NSString *> *> *items = [NSMutableArray array];
+    for (NSString *line in [@(row->note) componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *item = [line componentsSeparatedByString:@"\t"];
+        if (item.count == 2) [items addObject:item];
+    }
+    more.rowId = @"more";
+    more.menuItems = items;
+    [more addSubview:symbol_view(@"ellipsis", 13, NSColor.labelColor, kMoreWidth / 2, h / 2)];
+    more.accessibilityElement = YES;
+    more.accessibilityRole = NSAccessibilityButtonRole;
+    more.accessibilityLabel = @"More";
+    [gBody addSubview:more];
+
+    NSString *stats = @(row->label);
+    if (!stats.length) return;
+    NSRect frame = NSMakeRect(kPadding, y, NSMinX(more.frame) - kPadding - 4, h);
+    SeeMenuRowView *view = [[SeeMenuRowView alloc] initWithFrame:frame];
+    view.rowId = row->id ? @(row->id) : nil;
+    NSTextField *text = label_field(stats, note_font(), NSColor.secondaryLabelColor, 1);
+    text.frame = NSMakeRect(kTextLeft, (h - kCaptionHeight) / 2, NSWidth(frame) - kTextLeft - 4,
+                            kCaptionHeight);
+    [view addSubview:text];
+    view.accessibilityElement = YES;
+    view.accessibilityRole = NSAccessibilityButtonRole;
+    view.accessibilityLabel = [@"Statistics, " stringByAppendingString:stats];
+    [gBody addSubview:view];
+}
+
+static CGFloat fill_body(const SeeMenuRow *rows, int count) {
+    CGFloat height = kPadding * 2;
+    for (int i = 0; i < count; i++) height += row_height(&rows[i]);
+    gBody.frame = NSMakeRect(0, 0, kPanelWidth, height);
+    [gBody.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+
+    CGFloat y = height - kPadding;
     for (int i = 0; i < count; i++) {
         const SeeMenuRow *row = &rows[i];
-        CGFloat h = row_height(row, width);
+        CGFloat h = row_height(row);
         y -= h;
-        NSRect frame = NSMakeRect(kPadding, y, width - kPadding * 2, h);
-
+        if (row->kind == SeeRowFooter) {
+            add_footer(row, y, h);
+            continue;
+        }
         if (row->kind == SeeRowSeparator) {
+            CGFloat inset = kPadding + kTextLeft;
             NSBox *line = [[NSBox alloc]
-                initWithFrame:NSMakeRect(kPadding + 6, y + (h - 1) / 2,
-                                         width - kPadding * 2 - 12, 1)];
+                initWithFrame:NSMakeRect(inset, y + (h - 1) / 2, kPanelWidth - inset * 2, 1)];
             line.boxType = NSBoxSeparator;
-            [body addSubview:line];
+            [gBody addSubview:line];
             continue;
         }
 
+        NSRect frame = NSMakeRect(kPadding, y, kPanelWidth - kPadding * 2, h);
         SeeMenuRowView *view = [[SeeMenuRowView alloc] initWithFrame:frame];
-        view.rowId = row->id ? @(row->id) : nil;
-        view.opensSubmenu = row->kind == SeeRowSubmenu;
-
         NSString *text = @(row->label);
-        NSTextField *field;
-        BOOL wraps = row->kind == SeeRowItem;
-        if (row->kind == SeeRowHint) {
-            NSFont *font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
-            field = label_field(text, font, NSColor.tertiaryLabelColor, 1);
-            NSRange globe = [text rangeOfString:@"🌐"];
-            if (globe.location != NSNotFound) {
-                NSImageSymbolConfiguration *config = [[NSImageSymbolConfiguration
-                    configurationWithPointSize:11 weight:NSFontWeightRegular]
-                    configurationByApplyingConfiguration:[NSImageSymbolConfiguration
-                        configurationWithPaletteColors:@[NSColor.secondaryLabelColor]]];
-                NSTextAttachment *key = [[NSTextAttachment alloc] init];
-                key.image = [[NSImage imageWithSystemSymbolName:@"globe" accessibilityDescription:@"Globe"]
-                    imageWithSymbolConfiguration:config];
-                NSMutableAttributedString *styled = [[NSMutableAttributedString alloc]
-                    initWithString:text
-                        attributes:@{NSFontAttributeName : font,
-                                     NSForegroundColorAttributeName : NSColor.tertiaryLabelColor}];
-                [styled replaceCharactersInRange:globe
-                            withAttributedString:[NSAttributedString attributedStringWithAttachment:key]];
-                field.attributedStringValue = styled;
+        NSString *note = row->note ? @(row->note) : @"";
+        NSString *symbol = row->symbol ? @(row->symbol) : nil;
+        view.rowId = row->id ? @(row->id) : nil;
+        switch (row->kind) {
+            case SeeRowLatest: fill_latest(view, text, note); break;
+            case SeeRowRecent: fill_recent(view, text, note, symbol); break;
+            case SeeRowHint: {
+                NSTextField *hint = hint_field(text);
+                hint.frame = NSMakeRect(kTextLeft, (h - kCaptionHeight) / 2,
+                                        NSWidth(frame) - kTextLeft - kTextRight, kCaptionHeight);
+                [view addSubview:hint];
+                break;
             }
-        } else {
-            field = label_field(text, item_font(), NSColor.labelColor,
-                                row->kind == SeeRowLine ? 1 : kMaxItemLines);
+            default: fill_item(view, text, symbol);
         }
-        CGFloat lineHeight = wraps ? item_line_height() : kSingleLine;
-        CGFloat textHeight = wraps ? item_text_height(text, width) : kSingleLine;
-        CGFloat labelY = (h - textHeight) / 2;
-        field.frame =
-            NSMakeRect(kTextLeft, labelY, NSWidth(frame) - kTextLeft - kTextRight, textHeight);
-        view.label = field;
-        view.restingColor = field.textColor;
-        [view addSubview:field];
-
-        if (row->symbol && row->kind != SeeRowDisclosure) {
-            NSImage *mark = [NSImage imageWithSystemSymbolName:@(row->symbol)
-                                     accessibilityDescription:nil];
-            NSImageView *check = [NSImageView imageViewWithImage:mark];
-            check.contentTintColor = NSColor.labelColor;
-            // Beside the first line, not the middle of the block: three lines
-            // of text with a glyph floating at their centre reads as unmoored.
-            // On a one-line row this is the old centring exactly.
-            check.frame =
-                NSMakeRect(8, NSMaxY(field.frame) - lineHeight / 2 - 6.5, 13, 13);
-            view.check = check;
-            [view addSubview:check];
+        if (view.rowId) {
+            view.accessibilityElement = YES;
+            view.accessibilityRole = NSAccessibilityButtonRole;
+            view.accessibilityLabel =
+                note.length ? [NSString stringWithFormat:@"%@, %@", text, note] : text;
         }
-        if (row->kind == SeeRowSubmenu || row->kind == SeeRowDisclosure) {
-            NSString *arrowName = row->kind == SeeRowDisclosure && row->symbol
-                                      ? @(row->symbol)
-                                      : @"chevron.right";
-            NSImage *arrow = [NSImage imageWithSystemSymbolName:arrowName
-                                      accessibilityDescription:@"Submenu"];
-            NSImageView *disclosure = [NSImageView imageViewWithImage:arrow];
-            disclosure.contentTintColor = NSColor.secondaryLabelColor;
-            disclosure.symbolConfiguration =
-                [NSImageSymbolConfiguration configurationWithPointSize:10
-                                                                 weight:NSFontWeightSemibold];
-            disclosure.frame = NSMakeRect(NSWidth(frame) - 17, (h - 12) / 2, 12, 12);
-            view.disclosure = disclosure;
-            field.frame = NSMakeRect(kTextLeft, labelY,
-                                     NSWidth(frame) - kTextLeft - kTextRight - 16, textHeight);
-            [view addSubview:disclosure];
-        }
-        [body addSubview:view];
+        [gBody addSubview:view];
     }
     return height;
 }
@@ -592,7 +478,6 @@ static NSTimeInterval gHiddenAt = 0;
 void see_menu_hide(void) {
     stop_monitors();
     gHiddenAt = NSDate.timeIntervalSinceReferenceDate;
-    [gSubmenuPanel orderOut:nil];
     [gPanel orderOut:nil];
 }
 
@@ -600,11 +485,8 @@ void see_menu_hide(void) {
 /// depends on routing the panel cannot see, and a redraw under the cursor is
 /// enough to get that wrong. The rectangle is not in doubt.
 static BOOL pointer_over_panel(void) {
-    BOOL overMain = gPanel != nil && gPanel.isVisible &&
-                    NSPointInRect(NSEvent.mouseLocation, gPanel.frame);
-    BOOL overSubmenu = gSubmenuPanel != nil && gSubmenuPanel.isVisible &&
-                       NSPointInRect(NSEvent.mouseLocation, gSubmenuPanel.frame);
-    return overMain || overSubmenu;
+    return gPanel != nil && gPanel.isVisible &&
+           NSPointInRect(NSEvent.mouseLocation, gPanel.frame);
 }
 
 static void start_monitors(void) {
@@ -678,120 +560,20 @@ static void ensure_panel(void) {
     gPanel.contentView = gShell;
 }
 
-static void ensure_submenu_panel(void) {
-    if (gSubmenuPanel) return;
-
-    NSRect frame = NSMakeRect(0, 0, kSubmenuWidth, 1);
-    gSubmenuPanel = [[SeeMenuPanel alloc]
-        initWithContentRect:frame
-                  styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                    backing:NSBackingStoreBuffered
-                      defer:NO];
-    gSubmenuPanel.floatingPanel = YES;
-    gSubmenuPanel.becomesKeyOnlyIfNeeded = YES;
-    gSubmenuPanel.hidesOnDeactivate = NO;
-    gSubmenuPanel.opaque = NO;
-    gSubmenuPanel.backgroundColor = NSColor.clearColor;
-    gSubmenuPanel.hasShadow = YES;
-    gSubmenuPanel.level = NSPopUpMenuWindowLevel;
-    gSubmenuPanel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                                      NSWindowCollectionBehaviorFullScreenAuxiliary |
-                                      NSWindowCollectionBehaviorIgnoresCycle;
-    gSubmenuPanel.animationBehavior = NSWindowAnimationBehaviorUtilityWindow;
-
-    gSubmenuBody = [[NSView alloc] initWithFrame:frame];
-    if (@available(macOS 26.0, *)) {
-        NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
-        glass.cornerRadius = kCornerRadius;
-        glass.style = NSGlassEffectViewStyleRegular;
-#if defined(__MAC_27_0)
-        if (@available(macOS 27.0, *)) glass.effectIsInteractive = YES;
-#endif
-        glass.contentView = gSubmenuBody;
-        gSubmenuShell = glass;
-    } else {
-        NSVisualEffectView *blur = [[NSVisualEffectView alloc] initWithFrame:frame];
-        blur.material = NSVisualEffectMaterialMenu;
-        blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-        blur.state = NSVisualEffectStateActive;
-        blur.wantsLayer = YES;
-        blur.layer.cornerRadius = kCornerRadius;
-        blur.layer.masksToBounds = YES;
-        [blur addSubview:gSubmenuBody];
-        gSubmenuShell = blur;
-    }
-    gSubmenuPanel.contentView = gSubmenuShell;
-}
-
+/// Redraws an open panel in place, with its top edge held under the menu bar.
 void see_menu_update(const SeeMenuRow *rows, int count) {
-    if (!gPanel || !gPanel.isVisible) return;
-    [gSubmenuPanel orderOut:nil];
+    if (!gPanel || !gPanel.isVisible || gMenuOpen) return;
     NSRect frame = gPanel.frame;
-    CGFloat height = fill_body(gBody, kPanelWidth, rows, count);
+    CGFloat height = fill_body(rows, count);
     [gPanel setContentSize:NSMakeSize(kPanelWidth, height)];
     [gPanel setFrameOrigin:NSMakePoint(NSMinX(frame), NSMaxY(frame) - height)];
-}
-
-static NSString *gSubmenuSource = nil;
-
-/// Beside the row that opened it, kept on screen.
-static void place_submenu(void) {
-    SeeMenuRowView *source = nil;
-    for (NSView *candidate in gBody.subviews) {
-        if ([candidate isKindOfClass:SeeMenuRowView.class] &&
-            [((SeeMenuRowView *)candidate).rowId isEqualToString:gSubmenuSource]) {
-            source = (SeeMenuRowView *)candidate;
-            break;
-        }
-    }
-    CGFloat height = NSHeight(gSubmenuPanel.frame);
-    NSRect anchor = source ? [source convertRect:source.bounds toView:nil] : gPanel.contentView.bounds;
-    anchor = [gPanel convertRectToScreen:anchor];
-    NSScreen *screen = gPanel.screen ?: NSScreen.mainScreen;
-    NSRect visible = screen.visibleFrame;
-    CGFloat x = NSMaxX(gPanel.frame) + 4;
-    if (x + kSubmenuWidth > NSMaxX(visible) - 8) x = NSMinX(gPanel.frame) - kSubmenuWidth - 4;
-    CGFloat y = NSMaxY(anchor) - height + kPadding;
-    y = MAX(NSMinY(visible) + 8, MIN(y, NSMaxY(visible) - height - 8));
-    [gSubmenuPanel setFrameOrigin:NSMakePoint(x, y)];
-}
-
-void see_menu_show_submenu(const SeeMenuRow *rows, int count, const char *sourceId) {
-    if (!gPanel || !gPanel.isVisible || !sourceId) return;
-    ensure_submenu_panel();
-    CGFloat height = fill_body(gSubmenuBody, kSubmenuWidth, rows, count);
-    [gSubmenuPanel setContentSize:NSMakeSize(kSubmenuWidth, height)];
-    gSubmenuSource = @(sourceId);
-    place_submenu();
-    [gSubmenuPanel orderFrontRegardless];
-}
-
-// For changes the user did not click: the main rows redraw under an open
-// submenu, which stays open and follows its row.
-void see_menu_refresh(const SeeMenuRow *rows, int count) {
-    if (!gPanel || !gPanel.isVisible) return;
-    NSRect frame = gPanel.frame;
-    CGFloat height = fill_body(gBody, kPanelWidth, rows, count);
-    [gPanel setContentSize:NSMakeSize(kPanelWidth, height)];
-    [gPanel setFrameOrigin:NSMakePoint(NSMinX(frame), NSMaxY(frame) - height)];
-    if (gSubmenuPanel.isVisible) place_submenu();
-}
-
-void see_menu_update_submenu(const SeeMenuRow *rows, int count) {
-    if (!gSubmenuPanel || !gSubmenuPanel.isVisible) return;
-    NSRect frame = gSubmenuPanel.frame;
-    CGFloat height = fill_body(gSubmenuBody, kSubmenuWidth, rows, count);
-    [gSubmenuPanel setContentSize:NSMakeSize(kSubmenuWidth, height)];
-    [gSubmenuPanel setFrameOrigin:NSMakePoint(NSMinX(frame), NSMaxY(frame) - height)];
 }
 
 void see_menu_show(const SeeMenuRow *rows, int count) {
     ensure_panel();
-    gOpeningHeader = YES;
-    CGFloat height = fill_body(gBody, kPanelWidth, rows, count);
+    CGFloat height = fill_body(rows, count);
     [gPanel setContentSize:NSMakeSize(kPanelWidth, height)];
 
-    gOpeningHeader = NO;
     NSPoint mouse = NSEvent.mouseLocation;
     NSScreen *screen = NSScreen.mainScreen;
     for (NSScreen *candidate in NSScreen.screens) {

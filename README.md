@@ -25,7 +25,7 @@ Three gestures. That is the whole interface.
 
 The Globe key is the default. Hold it to dictate, or double-tap it to lock dictation open, shown with a blue ring. While holding it, tap Shift for a screenshot, hold Shift for a video clip, or double-tap Shift to lock video and narration. A single screenshot waits up to 300 ms for a possible second tap. After video locks, release both keys and use the computer normally. Tap the trigger once to stop, or press Esc to cancel. The pill shows a red ring while video is locked.
 
-macOS can claim the same Globe taps. A Globe press that comes within 700 ms of a bare Globe tap is hidden from macOS, so a double tap never also starts macOS Dictation through its "Press 🌐 twice" shortcut. Hiding needs the Accessibility permission. If "Press 🌐 key to" is set to anything but "Do nothing", every single tap still runs it, so the tray shows a warning that opens the Keyboard settings. The app never changes system shortcuts itself. Choose Left Option or Right Option in the tray to use a different trigger; every trigger has the same gestures. Right Option is AltGr on a Swedish keyboard.
+macOS can claim the same Globe taps. A Globe press that comes within 700 ms of a bare Globe tap is hidden from macOS, so a double tap never also starts macOS Dictation through its "Press 🌐 twice" shortcut. Hiding needs the Accessibility permission. If "Press 🌐 key to" is set to anything but "Do nothing", every single tap still runs it, so the menu and Settings show a warning that opens the Keyboard settings. The app never changes system shortcuts itself. Choose Left Option or Right Option under **Dictation key** in Settings to use a different trigger; every trigger has the same gestures. Right Option is AltGr on a Swedish keyboard.
 
 If the keyboard listener is interrupted, the app finishes the current take and rebuilds the listener with fresh gesture state. Controller cancellations, rejected starts, and missed key releases also reset the gesture decoder.
 
@@ -35,21 +35,21 @@ Parakeet drops hesitation before the text is pasted. `um`, `uh` and `hm` go, alo
 
 Numbers are written the way you would read them, not the way they were said. Parakeet makes that choice on its own and gets it right about half the time, so `twenty percent` came back as words as often as `20%`. A grammar over the number words of English and Swedish runs after the filler pass. `two hundred and seventy nine` becomes `279`, `twenty-five thousand` becomes `25,000`, `Fable five point one` becomes `Fable 5.1`, `tjugo procent` becomes `20 %`, and `two million` stays `2 million`. The rule is the usual one. Ten and above are digits, and zero to nine stay words unless they carry a percent sign or a decimal point, so `one thing` and the Swedish article `en` are left alone. Digits already in the text pass through, and the stray space the model puts in `235 ,000` is closed.
 
-Recordings land in `~/Documents/see.computer/`, next to the dictation history. Each `<stamp>/` take contains `take.md`, `transcript.json`, screenshots under `shots/`, and numbered clips under `clips/`. A clip keeps its movie at `clips/001/clip.mov` and its JPEG frames under `clips/001/frames/`. The paste puts the narration in quotes, leaves a blank line, then names the screenshots and clips before the `take.md` path. A human or a web chatbox gets the words even where a local path is dead. An agent that can read files can open the exact frames where each thing was said without decoding the video. If packaging fails or times out, the pill says so and the movie stays in `~/Documents/see.computer/`, where the tray panel still lists it and copies its `file://` link. The tray panel lists recordings among the recent dictations by their narration, under a video glyph where a dictation carries a waveform, and picking one copies that same text. `see-computer clip <mov>` moves an existing recording into a new take folder and prints its `take.md` path.
+Recordings land in `~/Documents/see.computer/`, next to the dictation history. Each `<stamp>/` take contains `take.md`, `transcript.json`, screenshots under `shots/`, and numbered clips under `clips/`. A clip keeps its movie at `clips/001/clip.mov` and its JPEG frames under `clips/001/frames/`. The paste puts the narration in quotes, leaves a blank line, then names the screenshots and clips before the `take.md` path. A human or a web chatbox gets the words even where a local path is dead. An agent that can read files can open the exact frames where each thing was said without decoding the video. If packaging fails or times out, the pill says so and the movie stays in `~/Documents/see.computer/`, where the tray panel still lists it and copies its `file://` link. The menu lists recordings among the recent dictations by their narration, with a video glyph, and picking one copies that same text. `see-computer clip <mov>` moves an existing recording into a new take folder and prints its `take.md` path.
 
 ## Optional cloud transcription
 
-Pipe an AssemblyAI key into `see-computer cloud-key`, then turn on **Cloud transcription** in the Mac tray's **Settings**. The app streams microphone audio to AssemblyAI's EU endpoint while you dictate. Parakeet supplies the preview and pastes its own result when the cloud misses or the 300 ms wait budget ends. Dictations that finish with screenshots or clips use Parakeet for their narration. The cloud stream may already have sent audio by the time you add a capture.
+Pipe an AssemblyAI key into `see-computer cloud-key`, then turn on **Cloud transcription** in **Settings**. The app streams microphone audio to AssemblyAI's EU endpoint while you dictate. Parakeet supplies the preview and pastes its own result when the cloud misses or the 300 ms wait budget ends. Dictations that finish with screenshots or clips use Parakeet for their narration. The cloud stream may already have sent audio by the time you add a capture.
 
 Use `see-computer cloud-key --clear` to remove the key from Keychain. Restart the app after changing or clearing a key it has already looked up.
 
 ## Optional sharing beta
 
-In version 0.1.1, turn on **Make recordings shareable** in Settings. It applies to new takes. Video chunks and locally compressed screenshots upload while you record. Transcription still runs on your Mac. Plain dictation does not create a share.
+In version 0.1.1, turn on **Links for screen recordings** in Settings. It applies to new takes. Video chunks and locally compressed screenshots upload while you record. Transcription still runs on your Mac. Plain dictation does not create a share.
 
 Anyone with the link can view the captures and transcript. The beta allows 10 shares per installation per month, keeps links for 30 days, and limits each share to 256 MiB and 1,500 files. Cancelled takes count toward the allowance. There is no paid plan yet.
 
-Turning sharing off pauses uploads. Connection failures retry automatically, including after an app restart. When a take finishes, the uploader checks its file count and upload sizes, including the compressed screenshots. A take within the limits can paste its link while the upload continues. If a limit is exceeded, the menu names it and the paste keeps the local path. An older upload with missing size records keeps the local path until the service confirms it fits. **Remove last shared link** queues deletion of the latest share. Local originals stay in Documents.
+Turning sharing off pauses uploads. Connection failures retry automatically, including after an app restart. When a take finishes, the uploader checks its file count and upload sizes, including the compressed screenshots. A take within the limits can paste its link while the upload continues. If a limit is exceeded, Settings names it and the paste keeps the local path. An older upload with missing size records keeps the local path until the service confirms it fits. **Remove last link** queues deletion of the latest share. Local originals stay in Documents.
 
 The service runs on private R2 storage in Cocco Ventures. See [the hosting instructions](services/shares/README.md) for limits and deployment, and [signed updates](docs/updates.md) for the release setup. Public distribution still needs Apple Developer ID signing and notarization.
 
@@ -59,11 +59,17 @@ Transcripts are written to disk as plain text by default, with one markdown file
 
 New timestamp headings include the UTC offset, so both occurrences of a repeated clock hour stay distinct. The Library reads older headings using their order in the file. Earlier app versions may skip offset-stamped entries after a downgrade. Their text remains readable in Markdown.
 
-Turn history off with **Save Dictation History** in the tray's **Settings**. Open **see.computer Folder** there to inspect or delete the plain files. There is no auto-pruning.
+Turn history off with **Keep dictations** in **Settings**. Choose **Show in Finder** there to inspect or delete the plain files. There is no auto-pruning.
 
-For learning and accuracy checks, each dictation's audio, captured screen text, and what became of the dictation are also kept in `~/Library/Application Support/see.computer/ledger/`, outside iCloud. The ledger keeps audio and screen text for the newest 500 uncorrected dictations. Corrected dictations form the eval corpus. **Save Dictation History** turns this off too.
+For learning and accuracy checks, each dictation's audio, captured screen text, and what became of the dictation are also kept in `~/Library/Application Support/see.computer/ledger/`, outside iCloud. The ledger keeps audio and screen text for the newest 500 uncorrected dictations. Corrected dictations form the eval corpus. **Keep dictations** turns this off too.
 
-Files in Documents can also sync through iCloud Desktop & Documents, if you have enabled it.
+### Sync between Macs
+
+Turn on **Sync between your Macs** in **Settings** on each Mac. Every Mac then lists the dictations from all of them in the menu and the Library. Sync is off by default, and macOS may ask for access to iCloud Drive the first time.
+
+Each Mac copies its own day files to `see.computer/<Mac name> <id>/` in iCloud Drive and reads the folders the other Macs wrote. No two Macs write the same file. A fix or a deletion on one Mac reaches the others. A Mac removes only the files it published itself, so one that lost its history keeps its folder in iCloud Drive. Text from another Mac is read-only here, so fix it on the Mac where you dictated it. The app also reads `Documents/see.computer` in iCloud Drive, where Macs with iCloud Desktop & Documents keep their history.
+
+Only dictation text syncs. Word statistics count the files on this Mac, and recordings, meetings and the dictionary stay where they are. Turning sync off removes the copies from this Mac and leaves the files in iCloud Drive.
 
 ## Meeting notes
 
@@ -75,9 +81,9 @@ Run `see-computer notes --full <meeting-folder>` to transcribe the audio again. 
 
 ## Timeline
 
-Turn on **Timeline > Always record this Mac** in the menu, and see.computer records every connected screen, the microphone and the sound the Mac plays until you turn it off. It is off by default. The Globe gestures work the same either way.
+Turn on **Always record this Mac** in **Settings**, and see.computer records every connected screen, the microphone and the sound the Mac plays until you turn it off. It is off by default. The Globe gestures work the same either way.
 
-Use it to get back what no shortcut caught. The Timeline menu lists the last five things the microphone heard, so words you dictated into another app are one click from the clipboard. **Copy the last 5 minutes** packages them as a take. With **Make recordings shareable** on, the same row copies a link.
+Use it to get back what no shortcut caught. While the timeline holds anything, the three-dot button in the menu lists the last five things the microphone heard, so words you dictated into another app are one click from the clipboard. **Copy the last 5 minutes** there packages them as a take. With **Links for screen recordings** on in Settings, the same entry copies a link.
 
 An agent on the same Mac can read all of it.
 
@@ -97,11 +103,11 @@ The files are in `~/Library/Application Support/see.computer/timeline.noindex/`,
 It needs the Screen Recording permission, and macOS shows its recording indicator while it runs.
 
 - Nothing in the timeline is uploaded unless you share those five minutes. The folder is outside iCloud, Time Machine and Spotlight, and other accounts on the Mac cannot open it.
-- The windows of 1Password, Apple Passwords, Keychain Access, Bitwarden, Dashlane, LastPass and KeePassXC are left out of the picture. Private browser windows are not, so use **Pause for 1 hour**.
+- The windows of 1Password, Apple Passwords, Keychain Access, Bitwarden, Dashlane, LastPass and KeePassXC are left out of the picture. Private browser windows are not, so use **Pause the timeline for 1 hour** behind the three dots, or **Pause for 1 hour** in Settings.
 - A locked Mac records sound only.
 - It records the people around you and the people on your calls. Ask them where the law or good manners require it.
 - A pause lasts through a restart.
-- **Delete Everything** in the menu deletes every recording, and the takes you cut from them. A link you shared stays up until it expires or you remove it.
+- **Delete Everything** in Settings deletes every recording, and the takes you cut from them. A link you shared stays up until it expires or you remove it.
 
 ## Custom vocabulary
 
@@ -124,7 +130,7 @@ A term only gets its bonus when the model was already considering it: within `SE
 
 A bonus can win a close call, not overturn a confident one. For a word the model is sure it heard differently, write a rule: `- potato mode -> poteto mode` boosts the right side and also replaces the left side, as whole words, in every transcript.
 
-The app also learns. A first fix adds the word to `learned.md` beside `vocabulary.md`, if it sounds like what the model heard. A fix that sounds nothing like it is a change of mind, so that word waits for a second dictation. A likely typo, or a capital on an everyday word, also waits for a second fix, and two-letter fragments, dates like `26e` and bare letters never count. Two fixes of the same heard form can add a replacement if they sound alike; a manual Library fix counts twice. A single everyday word or bare letter never becomes an automatic replacement. Dictionary > Edit Dictionary… opens a flat list of words and replacements. Search either field, edit Word and Replaces, delete a row, or reveal the file. A sparkle marks learned rows. The page preserves tab weights and comments in the files. Deleting a word blocks all its replacements; deleting a replacement blocks only that pair. Adding it back through the page clears its block. [docs/dictionary.md](docs/dictionary.md) has the rules and measurements. Assessed results there describe the versions tested on their stated dates.
+The app also learns. A first fix adds the word to `learned.md` beside `vocabulary.md`, if it sounds like what the model heard. A fix that sounds nothing like it is a change of mind, so that word waits for a second dictation. A likely typo, or a capital on an everyday word, also waits for a second fix, and two-letter fragments, dates like `26e` and bare letters never count. Two fixes of the same heard form can add a replacement if they sound alike; a manual Library fix counts twice. A single everyday word or bare letter never becomes an automatic replacement. **Dictionary** in the Library opens a flat list of words and replacements. Search either field, edit Word and Replaces, delete a row, or reveal the file. A sparkle marks learned rows. The page preserves tab weights and comments in the files. Deleting a word blocks all its replacements; deleting a replacement blocks only that pair. Adding it back through the page clears its block. [docs/dictionary.md](docs/dictionary.md) has the rules and measurements. Assessed results there describe the versions tested on their stated dates.
 
 ## Build and run
 
@@ -142,7 +148,9 @@ Set `APPLE_SIGNING_IDENTITY` to a signing identity before building so macOS keep
 
 ## Permissions
 
-Setup asks for Microphone and Accessibility. macOS asks for Screen Recording the first time you take a screenshot or clip. The tray menu has a shortcut to each pane under **System Settings > Privacy & Security**.
+Setup asks for Microphone and Accessibility. macOS asks for Screen Recording the first time you take a screenshot or clip. Settings shows a shortcut when a permission is missing.
+
+The app dictates into the system's default microphone. When that is a Bluetooth one, it uses a wired or built-in microphone if the Mac has one, because AirPods that are in their case or busy with a phone send only silence. It picks again at the start of every dictation. If the microphone it picked gives a whole dictation of silence, as a MacBook's own does with the lid closed, the app leaves that one out until it restarts and goes back to the default.
 
 Another dictation app listening on the same key doubles every input. Quit the other app or give it a different trigger.
 
@@ -180,9 +188,9 @@ cd src-tauri && cargo test
 
 ## How it is built
 
-Tauri v2 with a Rust backend. The only web content is `ui/pill.html`, the small overlay at the bottom of the screen; there is no bundler and no Node toolchain.
+Tauri v2 with a Rust backend. The web content in `ui/` draws the pill at the bottom of the screen, setup, the Library and Settings; there is no bundler and no Node toolchain.
 
-The menu behind the tray icon is a non-activating `NSPanel` filled with `NSGlassEffectView`, built in `native/menu.m` from a row list `tray.rs` rebuilds on every open. Its main view centers recent dictations and recordings. Settings expands inline with folder, startup, and history controls, while trigger and permission choices open beside it. Model recovery appears only when the model is unavailable. The panel never becomes key, so the app being dictated into keeps its focus. An `NSMenu` would have run a modal tracking loop on the main thread and could not have carried the material.
+The menu behind the tray icon is a non-activating `NSPanel` filled with `NSGlassEffectView`, built in `native/menu.m` from a row list `tray.rs` rebuilds on every open. The newest words sit at the top, and a click anywhere on them copies them. Older items follow, then Record a meeting and Library. The last line holds the word counts, which open Statistics, and a three-dot button for Settings and Quit. While the timeline holds anything, its quick actions sit above those two. Problems and updates appear above the words only while they need attention. The panel never becomes key, so the app being dictated into keeps its focus. An `NSMenu` would have run a modal tracking loop on the main thread and could not have carried the material.
 
 One controller thread owns the app's state, an enum with one variant per thing the app can be doing (`Idle`, `Dictating`, `Transcribing`, `Packaging`, `Pasting`). Everything else sends it a message: the global-shortcut handler, the engine worker that owns the Parakeet model, the native recorder teardown thread, and the paste thread that owns the clipboard. Nothing slow runs on the hotkey thread, and dictating while recording cannot be expressed. Every thread names its scheduling class in `qos.rs` rather than taking the default, which the macOS scheduler ranks below anything the user is looking at: the event tap, the controller and the paste run user-interactive, the engine runs user-initiated, and upkeep runs utility. The pill window is created non-focusable and ordered in once with `orderFrontRegardless`, so it can never take the keystroke that pastes.
 

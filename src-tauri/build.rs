@@ -44,6 +44,12 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=CoreAudio");
     println!("cargo:rerun-if-changed=native/tap.m");
     cc::Build::new()
+        .file("native/mic.m")
+        .flag("-fobjc-arc")
+        .flag("-mmacosx-version-min=14.0")
+        .compile("seemic");
+    println!("cargo:rerun-if-changed=native/mic.m");
+    cc::Build::new()
         .file("native/ocr.m")
         .flag("-fobjc-arc")
         .flag("-mmacosx-version-min=14.0")
@@ -72,6 +78,11 @@ fn main() {
             "dictionary_stamp",
             "dictionary_edit",
             "dictionary_reveal",
+            "settings_load",
+            "settings_switch",
+            "settings_trigger",
+            "settings_act",
+            "settings_open",
         ]),
     ))
     .expect("failed to run tauri-build");

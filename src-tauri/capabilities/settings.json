@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "description": "The Settings window reads the preferences, changes them, and opens the System Settings pane or Finder folder a row points at.",
+  "windows": ["settings"],
+  "permissions": [
+    "allow-settings-load",
+    "allow-settings-switch",
+    "allow-settings-trigger",
+    "allow-settings-act"
+  ]
+}

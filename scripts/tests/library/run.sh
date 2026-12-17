@@ -13,7 +13,7 @@ rows = []
 for index in range(365):
     day = datetime.date(2025, 1, 1) + datetime.timedelta(days=index)
     at = int(datetime.datetime.combine(day, datetime.time(12)).timestamp()) * 1000
-    lines = [{"startMs": at + line * 1000, "text": f"fixture {day} {line}"} for line in range(50)]
+    lines = [{"startMs": at + line * 1000, "text": f"fixture {day} {line}", "file": str(day)} for line in range(50)]
     rows.append({"id": f"dictation:{day}", "kind": "dictation", "state": "done", "at": at,
                  "title": "50 dictations", "lines": lines, "media": [], "paste": "",
                  "files": {"folder": "/fixture"}})

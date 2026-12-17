@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 
 #[derive(
     Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -82,7 +82,6 @@ enum Command {
     Screen(Id, String),
     #[cfg(test)]
     Flush(mpsc::Sender<()>),
-    Forget(String),
     Edit(crate::vocabulary::Edit, mpsc::Sender<Result<(), String>>),
     Fixed(Fixed),
 }
@@ -100,12 +99,6 @@ pub struct Ledger {
     tx: mpsc::Sender<Command>,
     enabled: Arc<AtomicBool>,
     last_millis: Arc<AtomicI64>,
-    learning: Arc<Mutex<Learning>>,
-}
-
-#[derive(Clone, Default)]
-pub struct Learning {
-    pub learned: Vec<String>,
 }
 
 impl Ledger {
@@ -124,8 +117,6 @@ impl Ledger {
         pill: Option<mpsc::Sender<PillEvent>>,
     ) -> Ledger {
         let vocabulary = vocabulary.unwrap_or_else(crate::boost::Lexicon::default_path);
-        let learning = Arc::new(Mutex::new(Learning::default()));
-        let snapshot = learning.clone();
         let (tx, rx) = mpsc::channel();
         let history_enabled = enabled.clone();
         crate::qos::spawn("see-ledger", crate::qos::Class::Upkeep, move || {
@@ -138,7 +129,6 @@ impl Ledger {
                     corrected.insert(id.clone(), text.clone());
                 }
             }
-            update_learning(&snapshot, &events);
             let _ = write_corpus(&root, &corrected);
             prune(&root, keep_audio, 50, &corrected.keys().cloned().collect());
             let _ = compact(&root, &mut events, 500, 50);
@@ -207,7 +197,6 @@ impl Ledger {
                                     _ => announce(&pill, &names),
                                 }
                             }
-                            update_learning(&snapshot, &events);
                         }
                     }
                     Command::Fixed(fixed) => {
@@ -245,30 +234,10 @@ impl Ledger {
                             events.push(event);
                             let names = promote(&root, &vocabulary, words, &mut events);
                             announce(&pill, &names);
-                            update_learning(&snapshot, &events);
-                        }
-                    }
-                    Command::Forget(term) => {
-                        match remove_term(&vocabulary.with_file_name("learned.md"), &term) {
-                            Ok(spellings) => {
-                                for spelling in spellings {
-                                    let event = Event::Forgotten {
-                                        at: Local::now().to_rfc3339(),
-                                        term: spelling,
-                                        heard: None,
-                                    };
-                                    if append(&root, &event).is_ok() {
-                                        events.push(event);
-                                    }
-                                }
-                                update_learning(&snapshot, &events);
-                            }
-                            Err(error) => eprintln!("could not forget {term}: {error}"),
                         }
                     }
                     Command::Edit(edit, reply) => {
                         let result = apply_edit(&root, &vocabulary, &mut events, edit);
-                        update_learning(&snapshot, &events);
                         let _ = reply.send(result);
                     }
                     #[cfg(test)]
@@ -282,7 +251,6 @@ impl Ledger {
             tx,
             enabled,
             last_millis: Arc::new(AtomicI64::new(0)),
-            learning,
         }
     }
 
@@ -294,23 +262,13 @@ impl Ledger {
             tx,
             enabled: Arc::new(AtomicBool::new(false)),
             last_millis: Arc::new(AtomicI64::new(0)),
-            learning: Arc::new(Mutex::new(Learning::default())),
         }
     }
 
-    pub fn learning(&self) -> Learning {
-        self.learning
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
     pub fn enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
     }
 
-    pub fn forget(&self, term: &str) {
-        let _ = self.tx.send(Command::Forget(term.to_owned()));
-    }
     /// Hands an edit of the vocabulary files to the ledger thread, which is
     /// the only writer of `learned.md` in this process. The receiver gets the
     /// outcome once the files and the log agree; dropping it is fine.
@@ -747,25 +705,6 @@ fn announce(pill: &Option<mpsc::Sender<PillEvent>>, names: &[String]) {
     }
 }
 
-fn update_learning(snapshot: &Arc<Mutex<Learning>>, events: &[Event]) {
-    let mut learning = Learning::default();
-    for event in events.iter().rev() {
-        if let Event::Learned { term, heard, .. } = event {
-            if !crate::learn::forgotten(events, term, heard.as_deref())
-                && !learning
-                    .learned
-                    .iter()
-                    .any(|t| crate::vocabulary::same(t, term))
-            {
-                learning.learned.push(term.clone());
-            }
-        }
-    }
-    *snapshot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = learning;
-}
-
 /// The ledger's own record of a fixed line: same text, dictated within two
 /// minutes of when the history says it was. The closest one wins.
 fn dictation_at(events: &[Event], fixed: &Fixed) -> Option<Id> {
@@ -798,32 +737,6 @@ fn unused_id(events: &[Event], at_ms: i64) -> Id {
         .map(|at| Id(at.format("%Y%m%d-%H%M%S-%3f").to_string()))
         .find(|id| !taken.contains(id))
         .expect("some millisecond is free")
-}
-
-/// Removes every casing of `term` from `learned.md` and returns the
-/// spellings removed, each of which the learner must not bring back.
-fn remove_term(path: &Path, term: &str) -> std::io::Result<Vec<String>> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![term.to_owned()]),
-        Err(e) => return Err(e),
-    };
-    let mut document = crate::vocabulary::Document::parse(&text);
-    let mut spellings = vec![term.to_owned()];
-    for line in document.lines() {
-        if let crate::vocabulary::Line::Active(entry) = line {
-            if crate::vocabulary::same(&entry.term, term) && !spellings.contains(&entry.term) {
-                spellings.push(entry.term);
-            }
-        }
-    }
-    if !document.delete(term) {
-        return Ok(spellings);
-    }
-    let temp = path.with_extension("md.tmp");
-    fs::write(&temp, document.render())?;
-    fs::rename(temp, path)?;
-    Ok(spellings)
 }
 
 fn apply_edit(
@@ -1063,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn learns_and_forgets_a_repeated_correction() {
+    fn learns_a_repeated_correction() {
         let (ledger, root) = fixture(500);
         for _ in 0..2 {
             let id = ledger.mint();
@@ -1086,14 +999,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["- Zentrix", "- zentrixx -> Zentrix"]
         );
-        assert_eq!(ledger.learning().learned, ["Zentrix"]);
-        ledger.forget("Zentrix");
-        ledger.flush();
-        assert!(fs::read_to_string(root.join("learned.md"))
-            .unwrap()
-            .lines()
-            .all(|l| l.starts_with('#')));
-        assert!(ledger.learning().learned.is_empty());
     }
 
     #[test]

@@ -108,10 +108,6 @@ impl Document {
             .collect()
     }
 
-    fn active(&self, term: &str) -> Vec<usize> {
-        self.find(|line| matches!(line, Line::Active(e) if same(&e.term, term)))
-    }
-
     fn entry_at(&self, index: usize) -> Entry {
         Line::parse(body(&self.chunks[index]))
             .entry()
@@ -183,12 +179,6 @@ impl Document {
 
     fn pair(&self, term: &str, heard: Option<&str>) -> Vec<usize> {
         self.find(|line| matches!(line, Line::Active(e) if matches_pair(e, term, heard)))
-    }
-
-    pub fn delete(&mut self, term: &str) -> bool {
-        let indices = self.active(term);
-        self.remove(&indices);
-        !indices.is_empty()
     }
 
     fn delete_pair(&mut self, term: &str, heard: Option<&str>) -> bool {

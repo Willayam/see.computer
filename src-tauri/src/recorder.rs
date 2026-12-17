@@ -195,16 +195,21 @@ fn path_to_c_string(path: &Path) -> Result<CString, Error> {
         .map_err(|_| Error::Native("recording path contains a NUL byte".to_owned()))
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+pub fn screen_recording_granted() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
 fn ensure_access(preflight: bool) -> Result<(), Error> {
     if !preflight {
         return Ok(());
     }
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGPreflightScreenCaptureAccess() -> bool;
-        fn CGRequestScreenCaptureAccess() -> bool;
-    }
-    if unsafe { CGPreflightScreenCaptureAccess() } {
+    if screen_recording_granted() {
         return Ok(());
     }
     unsafe {

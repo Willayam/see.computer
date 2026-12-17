@@ -1,6 +1,6 @@
 (() => {
   const L = window.seeLibrary;
-  const { $, esc, ICON, GLYPH } = L;
+  const { $, esc, ICON } = L;
   const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
   const keyOf = (row) => JSON.stringify([row.term.toLowerCase(), row.heard?.toLowerCase() ?? null]);
   const view = { snap: null, selected: null, active: false, message: "", draft: null };
@@ -29,14 +29,13 @@
       const el = $("#t-row").content.firstElementChild.cloneNode(true);
       el.classList.toggle("is-on", keyOf(row) === view.selected);
       el.setAttribute("aria-selected", String(keyOf(row) === view.selected));
-      $(".row-glyph", el).innerHTML = GLYPH.dictionary;
       $(".row-title", el).textContent = row.heard ? `${row.heard} → ${row.term}` : row.term;
       $(".row-sub", el).remove();
       if (row.learned) {
-        const time = $(".row-time", el);
-        time.innerHTML = ICON.sparkle;
-        time.title = "Learned from your fixes";
-        time.setAttribute("aria-label", time.title);
+        const mark = $(".row-mark", el);
+        mark.innerHTML = ICON.sparkle;
+        mark.title = "Learned from your fixes";
+        mark.setAttribute("aria-label", mark.title);
       }
       // On press, because the blur a press causes saves and redraws this list,
       // and a click needs the row it pressed to still be there.
@@ -50,8 +49,6 @@
         ? `<div class="empty">No words match “${esc(q)}”. Press ⌘N to add it.</div>`
         : '<div class="empty">No words yet. Add the names and terms dictation gets wrong.</div>';
     }
-    const total = view.snap.rows.length;
-    L.count(`${total.toLocaleString()} ${total === 1 ? "entry" : "entries"}`);
     list.scrollTop = scroll;
   }
 
@@ -97,18 +94,17 @@
     }
     const draft = view.draft || { term: row.term, heard: row.heard || "" };
     detail.innerHTML = `<article class="page">
-      <div class="kicker">${GLYPH.dictionary}<span>Dictionary</span>${row?.learned ? '<span class="sep">·</span><span>Learned</span>' : ""}</div>
-      <h1 class="title">${fresh ? "New word" : esc(row.term)}</h1>
+      <header class="head"><div><h1 class="title">${fresh ? "New word" : esc(row.term)}</h1>${row?.learned ? '<p class="when">Learned from your fixes</p>' : ""}</div></header>
       <form class="dict-form">
         <label class="dict-h" for="dict-word">Word</label>
         <input id="dict-word" class="dict-field dict-wide" required value="${esc(draft.term)}" placeholder="Supabase" spellcheck="false" autocomplete="off">
         <label class="dict-h" for="dict-heard">Replaces</label>
         <input id="dict-heard" class="dict-field dict-wide" value="${esc(draft.heard)}" placeholder="superbase" spellcheck="false" autocomplete="off" aria-describedby="dict-help">
-        <p id="dict-help" class="dict-help">What the model writes instead. Leave it empty to only boost the word.</p>
+        <p id="dict-help" class="dict-help">What dictation writes by mistake. Leave it empty if it only misses the word sometimes.</p>
         ${view.message ? `<p class="notice bad" role="status">${esc(view.message)}</p>` : ""}
         <div class="bar-actions">${fresh
           ? '<button class="act is-primary" type="submit">Add word</button><button class="act" type="button" data-cancel>Cancel</button>'
-          : `<button class="act is-danger" type="button" data-delete>Delete</button><button class="act" type="button" data-reveal>${ICON.finder}<span>Reveal</span></button>`}
+          : `<button class="act is-danger" type="button" data-delete>Delete</button><button class="act" type="button" data-reveal>${ICON.finder}<span>Show in Finder</span></button>`}
         </div>
       </form>
     </article>`;

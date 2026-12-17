@@ -30,12 +30,14 @@ mod recorder;
 mod rivals;
 mod saved;
 mod session;
+mod settings;
 mod setup;
 mod shadow;
 mod sharing;
 mod snapshot;
 mod sound;
 mod sounds_like;
+mod sync;
 mod tally;
 mod target;
 mod text;
@@ -102,6 +104,17 @@ fn main() {
         meeting::controller::spawn(pill_tx.clone(), meeting_autostart.clone());
     let (timeline, timeline_thread) = timeline::Timeline::start(config.timeline, tx.clone());
     let updater = updater::Updater::new(tx.clone(), pill_tx.clone());
+    let settings = settings::Settings {
+        trigger: trigger.clone(),
+        pill: pill_tx.clone(),
+        history: history.clone(),
+        sync: sync::Sync::start(config.sync, history.clone()),
+        sharing: sharing.clone(),
+        updater: updater.clone(),
+        meeting_autostart: meeting_autostart.clone(),
+        cloud: cloud_enabled.clone(),
+        timeline: timeline.clone(),
+    };
     let status = std::sync::Arc::new(std::sync::Mutex::new(session::EngineStatus::Loading {
         phase: engine::Phase::Downloading,
         pct: None,
@@ -139,7 +152,6 @@ fn main() {
     let setup_status = status;
     let dictionary = dictionary::Dictionary::new(setup_ledger.clone());
     let setup_meetings = meetings.clone();
-    let setup_timeline = timeline.clone();
     let app = tauri::Builder::default()
         .manage(dictionary)
         .plugin(hotkeys::plugin(tx.clone()))
@@ -162,12 +174,18 @@ fn main() {
             dictionary::dictionary_stamp,
             dictionary::dictionary_edit,
             dictionary::dictionary_reveal,
+            settings::settings_load,
+            settings::settings_switch,
+            settings::settings_trigger,
+            settings::settings_act,
+            settings::settings_open,
         ])
         .setup(move |app| {
             library::attach(app.handle());
             tauri::Manager::manage(app, setup_history.clone());
             tauri::Manager::manage(app, setup_ledger.clone());
             tauri::Manager::manage(app, setup_meetings.clone());
+            tauri::Manager::manage(app, settings.clone());
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             updater.attach(app.handle());
             let cancel_app = app.handle().clone();
@@ -180,24 +198,20 @@ fn main() {
                 app.handle(),
                 tray::Wiring {
                     inbox: setup_tx.clone(),
-                    trigger: setup_trigger.clone(),
                     pill: tray_pill_tx,
-                    history: setup_history,
-                    ledger: setup_ledger,
+                    settings: settings.clone(),
                     saved,
                     status: setup_status.clone(),
-                    sharing,
-                    updater,
                     meetings: setup_meetings,
-                    meeting_autostart,
-                    cloud_enabled,
-                    timeline: setup_timeline,
                 },
             )?;
             setup::install(app.handle(), setup_trigger.clone(), setup_status, setup_tx);
             if let Some(route) = std::env::var_os("SEE_COMPUTER_OPEN_LIBRARY") {
                 let route = route.to_string_lossy().into_owned();
                 library::show(app.handle(), (!route.is_empty()).then_some(route));
+            }
+            if std::env::var_os("SEE_COMPUTER_OPEN_SETTINGS").is_some() {
+                settings::show(app.handle());
             }
             trigger::spawn_watcher(setup_trigger, setup_watcher_tx, setup_gesture);
             Ok(())

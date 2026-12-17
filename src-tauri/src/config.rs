@@ -17,6 +17,8 @@ pub struct Config {
     /// Off until the user turns it on, also for everyone who updates.
     #[serde(default)]
     pub timeline: bool,
+    #[serde(default)]
+    pub sync: bool,
 }
 
 fn history_default() -> bool {
@@ -32,6 +34,7 @@ impl Default for Config {
             meeting_autostart: false,
             cloud: false,
             timeline: false,
+            sync: false,
         }
     }
 }
@@ -63,6 +66,7 @@ mod tests {
         let config: Config = serde_json::from_str(r#"{"trigger":"left-option"}"#).unwrap();
         assert_eq!(config.trigger, Trigger::LeftOption);
         assert!(config.history);
+        assert!(!config.sync);
         assert!(!config.sharing);
         assert!(!config.meeting_autostart);
         assert!(!config.cloud);

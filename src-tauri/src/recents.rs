@@ -1,13 +1,12 @@
 //! The five most recent dictations and takes, merged by time.
 
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
+use chrono::{DateTime, Local, TimeZone};
 use std::path::{Path, PathBuf};
 
 use crate::history::{Entry, History};
 use crate::meeting::folder;
 
-/// Both kinds of recent name themselves, so the glyph column reads as a pair
-/// rather than as one row being the exception: spoken words, or a screen.
+/// Every recent names its kind, so the glyphs line up as one column.
 const DICTATION: &str = "waveform";
 const CLIP: &str = "video.fill";
 const MEETING: &str = "person.2.fill";
@@ -66,12 +65,14 @@ fn file_link(path: &Path) -> String {
 
 pub struct Recent {
     at: DateTime<Local>,
+    /// The other Mac it was spoken on, when it was not this one.
+    mac: Option<String>,
     pub payload: Payload,
 }
 
 impl Recent {
-    /// What a recent reads as: the words when there are any, and the glyph that
-    /// says whether they were spoken into the cursor or over a screen recording.
+    /// What a recent reads as: the words when there are any, and the glyph for
+    /// what it is.
     pub fn row(&self) -> (String, &'static str) {
         match &self.payload {
             Payload::Transcript(text) => (transcript_label(text), DICTATION),
@@ -79,14 +80,47 @@ impl Recent {
                 summary
                     .text
                     .as_deref()
-                    .map_or_else(|| recording_label(self.at.naive_local()), transcript_label),
+                    .map_or_else(|| "Recording".to_owned(), transcript_label),
                 CLIP,
             ),
-            Payload::Recording(_) => (recording_label(self.at.naive_local()), CLIP),
-            Payload::Meeting(meeting) => (
-                meeting_label(&meeting.folder, &meeting.manifest, self.at.naive_local()),
-                MEETING,
-            ),
+            Payload::Recording(_) => ("Recording".to_owned(), CLIP),
+            Payload::Meeting(meeting) => {
+                (meeting_label(&meeting.folder, &meeting.manifest), MEETING)
+            }
+        }
+    }
+
+    /// The words a click copies, when that is what a click does.
+    pub fn words(&self) -> Option<&str> {
+        match &self.payload {
+            Payload::Transcript(text) => Some(text),
+            Payload::Clip(summary) => summary.text.as_deref(),
+            Payload::Recording(_) | Payload::Meeting(_) => None,
+        }
+    }
+
+    /// When it happened, short enough for the edge of a row.
+    pub fn time(&self, now: DateTime<Local>) -> String {
+        match (now.date_naive() - self.at.date_naive()).num_days() {
+            ..=0 => self.at.format("%H:%M").to_string(),
+            1 => "Yesterday".to_owned(),
+            _ => self.at.format("%b %-d").to_string(),
+        }
+    }
+
+    /// When it happened, and on which Mac, as the newest one says it.
+    pub fn age(&self, now: DateTime<Local>) -> String {
+        let age = match (now - self.at).num_minutes() {
+            ..=0 => "Just now".to_owned(),
+            minutes @ 1..=59 => format!("{minutes} min ago"),
+            _ => match (now.date_naive() - self.at.date_naive()).num_days() {
+                ..=0 => self.at.format("%H:%M").to_string(),
+                _ => format!("{}, {}", self.time(now), self.at.format("%H:%M")),
+            },
+        };
+        match &self.mac {
+            Some(mac) => format!("{age} · {mac}"),
+            None => age,
         }
     }
 }
@@ -143,15 +177,22 @@ fn merge_recents(
         .filter_map(|entry| {
             Some(Recent {
                 at: DateTime::from_timestamp_millis(entry.start_ms)?.with_timezone(&Local),
+                mac: entry.mac,
                 payload: Payload::Transcript(entry.text),
             })
         })
         .chain(recordings.into_iter().map(|(at, path)| Recent {
             at,
+            mac: None,
             payload: recording_payload(path),
         }))
         .collect::<Vec<_>>();
     recents.sort_by_key(|recent| std::cmp::Reverse(recent.at));
+    // The newest words come first whatever happened since, because copying
+    // them again is what the panel is opened for.
+    if let Some(index) = recents.iter().position(|recent| recent.words().is_some()) {
+        recents[..=index].rotate_right(1);
+    }
     recents.truncate(limit);
     recents
 }
@@ -171,27 +212,13 @@ fn recording_payload(path: PathBuf) -> Payload {
     }
 }
 
-fn meeting_label(path: &Path, manifest: &folder::Manifest, at: NaiveDateTime) -> String {
+fn meeting_label(path: &Path, manifest: &folder::Manifest) -> String {
     let title = folder::title(path, manifest);
     match manifest.state {
         folder::State::Recording => format!("{title} · recording"),
         folder::State::Transcribing => format!("{title} · transcribing"),
         folder::State::Failed => format!("{title} · failed"),
-        folder::State::Done => {
-            let time = if at.date() == Local::now().date_naive() {
-                at.format("%H:%M").to_string()
-            } else {
-                at.format("%b %-d, %H:%M").to_string()
-            };
-            let minutes = manifest.duration_ms().unwrap_or(0) / 60_000;
-            let duration = match (minutes / 60, minutes % 60) {
-                (0, 0) => "<1 min".to_owned(),
-                (0, minutes) => format!("{minutes} min"),
-                (hours, 0) => format!("{hours} h"),
-                (hours, minutes) => format!("{hours} h {minutes} min"),
-            };
-            format!("{title} · {time} · {duration}")
-        }
+        folder::State::Done => title,
     }
 }
 
@@ -204,18 +231,10 @@ fn transcript_label(text: &str) -> String {
         .collect()
 }
 
-fn recording_label(at: NaiveDateTime) -> String {
-    if at.date() == Local::now().date_naive() {
-        format!("Recording · {}", at.format("%H:%M"))
-    } else {
-        format!("Recording · {}", at.format("%b %-d, %H:%M"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::{NaiveDateTime, TimeZone};
     use std::time::{Duration, SystemTime};
 
     fn temp_dir() -> PathBuf {
@@ -337,12 +356,14 @@ mod tests {
         let at = local("2026-08-20", "14:32:00");
         let dictation = Recent {
             at,
+            mac: None,
             payload: Payload::Transcript("Hej på dig".to_owned()),
         };
         assert_eq!(dictation.row(), ("Hej på dig".to_owned(), DICTATION));
 
         let clip = Recent {
             at,
+            mac: None,
             payload: Payload::Clip(crate::clip::Summary {
                 markdown: PathBuf::from("/tmp/demo/take.md"),
                 text: Some("Look at the button.".to_owned()),
@@ -355,6 +376,7 @@ mod tests {
 
         let silent = Recent {
             at,
+            mac: None,
             payload: Payload::Clip(crate::clip::Summary {
                 markdown: PathBuf::from("/tmp/demo/take.md"),
                 text: None,
@@ -363,20 +385,20 @@ mod tests {
                 clip_duration_ms: 25_000,
             }),
         };
-        assert_eq!(silent.row(), ("Recording · Aug 20, 14:32".to_owned(), CLIP));
+        assert_eq!(silent.row(), ("Recording".to_owned(), CLIP));
     }
 
     #[test]
     fn merges_transcripts_and_recordings_by_timestamp() {
         let transcripts = vec![
             Entry {
+                mac: None,
                 start_ms: local("2026-08-20", "12:00:00").timestamp_millis(),
-                at: local("2026-08-20", "12:00:00").naive_local(),
                 text: "newest".to_owned(),
             },
             Entry {
+                mac: None,
                 start_ms: local("2026-08-20", "10:00:00").timestamp_millis(),
-                at: local("2026-08-20", "10:00:00").naive_local(),
                 text: "oldest".to_owned(),
             },
         ];
@@ -397,6 +419,54 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_words_lead_even_after_a_later_recording() {
+        let said = |time: &str, text: &str| Entry {
+            start_ms: local("2026-08-20", time).timestamp_millis(),
+            text: text.to_owned(),
+            mac: None,
+        };
+        let merged = merge_recents(
+            vec![said("12:00:00", "newest words"), said("10:00:00", "older")],
+            vec![
+                (local("2026-08-20", "14:00:00"), PathBuf::from("b.mov")),
+                (local("2026-08-20", "13:00:00"), PathBuf::from("a.mov")),
+            ],
+            3,
+        );
+        assert_eq!(merged[0].words(), Some("newest words"));
+        assert!(
+            matches!(&merged[1].payload, Payload::Recording(path) if path == Path::new("b.mov"))
+        );
+        assert!(
+            matches!(&merged[2].payload, Payload::Recording(path) if path == Path::new("a.mov"))
+        );
+    }
+
+    #[test]
+    fn times_shorten_as_they_age() {
+        let at = |date, time| Recent {
+            at: local(date, time),
+            mac: None,
+            payload: Payload::Transcript(String::new()),
+        };
+        let now = local("2026-08-20", "14:32:00");
+        for (date, time, age, short) in [
+            ("2026-08-20", "14:31:40", "Just now", "14:31"),
+            ("2026-08-20", "14:20:00", "12 min ago", "14:20"),
+            ("2026-08-20", "09:05:00", "09:05", "09:05"),
+            ("2026-08-19", "18:12:00", "Yesterday, 18:12", "Yesterday"),
+            ("2026-08-12", "18:12:00", "Aug 12, 18:12", "Aug 12"),
+        ] {
+            let recent = at(date, time);
+            assert_eq!(recent.age(now), age);
+            assert_eq!(recent.time(now), short);
+        }
+        let mut elsewhere = at("2026-08-20", "14:20:00");
+        elsewhere.mac = Some("MacBook Air".to_owned());
+        assert_eq!(elsewhere.age(now), "12 min ago · MacBook Air");
+    }
+
+    #[test]
     fn meetings_use_manifest_time_state_and_open_target() {
         let dir = temp_dir();
         let started = local("2026-08-20", "14:32:00").timestamp_millis();
@@ -408,7 +478,7 @@ mod tests {
             (folder::State::Recording, "Zoom meeting · recording"),
             (folder::State::Transcribing, "Zoom meeting · transcribing"),
             (folder::State::Failed, "Zoom meeting · failed"),
-            (folder::State::Done, "Zoom meeting · Aug 20, 14:32 · 42 min"),
+            (folder::State::Done, "Zoom meeting"),
         ] {
             manifest.state = state;
             manifest.ended_ms = Some(started + 42 * 60_000);

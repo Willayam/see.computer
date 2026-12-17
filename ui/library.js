@@ -7,13 +7,12 @@
   const requestedDownloads = new Set();
   const $ = (sel, root = document) => root.querySelector(sel);
   const params = new URLSearchParams(location.search);
+  const DAY_MS = 24 * 60 * 60 * 1000;
   const mediaUrl = (path) => esc(tauri.core.convertFileSrc(path));
 
   const GLYPH = {
-    dictation: '<svg viewBox="0 0 16 16"><path d="M2 8v1M5 5v6M8 3v10M11 5v6M14 7v2"/></svg>',
     take: '<svg viewBox="0 0 16 16"><rect x="1.5" y="3.5" width="9" height="9" rx="2"/><path d="M10.5 7 14.5 5v6l-4-2"/></svg>',
     meeting: '<svg viewBox="0 0 16 16"><circle cx="5.5" cy="5.5" r="2.5"/><circle cx="11" cy="6" r="2"/><path d="M1.5 13.5c.4-2.6 2-4 4-4s3.6 1.4 4 4M9.5 9.8c1.9 0 3.6 1 4.5 3.7"/></svg>',
-    dictionary: '<svg viewBox="0 0 16 16"><path d="M3 2.5h8.5a1.5 1.5 0 0 1 1.5 1.5v9.5H4.5A1.5 1.5 0 0 1 3 12z"/><path d="M3 12a1.5 1.5 0 0 1 1.5-1.5H13M6 5.5h4"/></svg>',
   };
   const ICON = {
     sparkle: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2 1.5 4.5L14 8l-4.5 1.5L8 14l-1.5-4.5L2 8l4.5-1.5z"/></svg>',
@@ -29,7 +28,6 @@
     minus: '<svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg>',
     retry: '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M12 2v3h-3"/></svg>',
   };
-  const NOUN = { dictation: "Dictations", take: "Screen take", meeting: "Meeting" };
 
   let kind = "all";
   let query = "";
@@ -41,7 +39,7 @@
   let editing = null; // { id, idx, draft, error }
   let target = null; // { id, startMs }: a line opened from the Dictionary
   const dictionary = () => (kind === "dictionary" ? window.seeDictionary : null);
-  // The Words view is pinned above every list but the Dictionary's.
+  // The statistics page, which the sidebar's footer opens.
   const WORDS = "words";
   const known = (id) => id === WORDS || items.some((item) => item.id === id);
 
@@ -56,10 +54,10 @@
       versions = {};
       const make = (locale, options) => new Intl.DateTimeFormat(locale, { ...options, timeZone: zone });
       formatters = {
-        day: make("en-US", { month: "short", day: "numeric" }),
+        day: make("en-US", { weekday: "short", month: "short", day: "numeric" }),
         clock: make("en-GB", { hour: "2-digit", minute: "2-digit" }),
         clockS: make("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-        long: make("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }),
+        long: make("en-US", { weekday: "long", month: "long", day: "numeric" }),
       };
     }
     renderedDay = day;
@@ -95,59 +93,55 @@
 
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+  const matches = (text) => text.toLowerCase().includes(query.trim().toLowerCase());
   function visible() {
-    const q = query.trim().toLowerCase();
     return items.filter((i) => (kind === "all" || i.kind === kind) &&
-      (!q || i.title.toLowerCase().includes(q) || i.lines.some((l) => l.text.toLowerCase().includes(q))));
+      (!query.trim() || matches(i.title) || i.lines.some((l) => matches(l.text))));
   }
 
-  function rowTitle(i) {
-    if (i.kind === "dictation") return i.title;
-    if (i.kind === "take") return i.title;
-    return i.title;
+  // The day's dictations lead it. What was recorded that day follows.
+  function inOrder(list) {
+    const day = new Map(list.map((i) => [i, new Date(i.at).setHours(0, 0, 0, 0)]));
+    return list.sort((a, b) => day.get(b) - day.get(a) ||
+      (b.kind === "dictation") - (a.kind === "dictation") || b.at - a.at);
   }
+  // The dictation that was said last, which is what people come to copy.
+  const newest = () => items.find((i) => i.kind === "dictation" && i.lines.length);
+
   function rowSub(i) {
     if (i.state === "cloud") return "Downloading from iCloud…";
-    if (i.kind === "dictation") return i.lines[0]?.text ?? "";
-    if (i.kind === "take") return [fmt.dur(i.durationMs), `${i.media.filter((m) => m.kind !== "clip").length} captures`].filter(Boolean).join(" · ");
-    if (i.state === "recording") return i.lines[0]?.text || "Recording…";
+    if (i.kind === "dictation") return (query.trim() && i.lines.findLast((l) => matches(l.text)) || i.lines.at(-1))?.text ?? "";
+    if (i.state === "recording") return "Recording…";
     if (i.state === "transcribing") return "Transcribing…";
     if (i.state === "failed") return i.error || "Transcription failed";
-    return i.lines[0]?.text ?? "";
+    return [`${fmt.day(i.at)}, ${fmt.clock(i.at)}`, fmt.dur(i.durationMs)].filter(Boolean).join(" · ");
   }
 
   function renderList() {
+    $("#kinds").hidden = !items.some((i) => i.kind !== "dictation");
     if (dictionary()) return dictionary().renderList();
     const list = $("#list");
     const rows = visible();
     list.innerHTML = "";
-    const pin = document.createElement("div");
-    pin.className = "pin";
-    pin.appendChild(window.seeWords.row(currentId === WORDS));
-    list.appendChild(pin);
-    let lastDay = null;
     for (const i of rows) {
-      const day = fmt.day(i.at);
-      if (day !== lastDay) {
-        const h = document.createElement("div");
-        h.className = "day"; h.textContent = day;
-        list.appendChild(h);
-        lastDay = day;
-      }
       const el = $("#t-row").content.firstElementChild.cloneNode(true);
       el.dataset.id = i.id;
       el.classList.toggle("is-on", i.id === currentId);
       el.classList.toggle("is-live", i.state === "recording");
-      el.classList.toggle("is-busy", i.state === "transcribing");
-      $(".row-glyph", el).innerHTML = GLYPH[i.kind];
-      $(".row-title", el).textContent = rowTitle(i);
+      $(".row-title", el).textContent = i.kind === "dictation" ? fmt.day(i.at) : i.title;
       $(".row-sub", el).textContent = rowSub(i);
-      $(".row-time", el).textContent = i.state === "recording" ? "live" : i.state === "cloud" ? "" : i.kind === "dictation" ? `${fmt.clock(i.lines[0].startMs)}–${fmt.clock(i.lines.at(-1).startMs)}` : fmt.clock(i.at);
+      const mark = $(".row-mark", el);
+      mark.classList.add("is-kind");
+      mark.innerHTML = GLYPH[i.kind] ?? "";
       el.addEventListener("click", () => select(i.id));
       list.appendChild(el);
     }
-    if (!rows.length) list.insertAdjacentHTML("beforeend", `<div class="empty">${loaded ? "Nothing matches." : "Loading…"}</div>`);
-    $("#count").textContent = `${rows.length} of ${items.length}`;
+    if (!rows.length && (items.length || !loaded)) list.innerHTML = `<div class="empty">${loaded ? "Nothing matches." : "Loading…"}</div>`;
+    markFooter();
+  }
+
+  function markFooter() {
+    $("#words-row").setAttribute("aria-selected", String(!dictionary() && currentId === WORDS));
   }
 
   function select(id) {
@@ -157,25 +151,17 @@
     const list = $("#list");
     $(".row.is-on", list)?.classList.remove("is-on");
     $(`.row[data-id="${CSS.escape(id)}"]`, list)?.classList.add("is-on");
-    $("#words-row", list)?.setAttribute("aria-selected", String(id === WORDS));
+    markFooter();
     renderDetail();
     $("#detail").scrollTop = 0;
   }
 
-  function kicker(i) {
-    const state = i.state === "recording" ? '<span class="state rec">Recording</span>'
-      : i.state === "transcribing" ? '<span class="state busy">Transcribing</span>'
-      : i.state === "failed" ? '<span class="state bad">Failed</span>'
-      : i.state === "cloud" ? '<span class="state busy">In iCloud</span>' : "";
-    return `<div class="kicker">${GLYPH[i.kind]}<span>${NOUN[i.kind]}</span>${state ? '<span class="sep">·</span>' + state : ""}</div>`;
-  }
-
+  const isRecent = (ms) => new Date().setHours(0, 0, 0, 0) - ms <= DAY_MS;
   function title(i) {
-    if (i.state === "cloud" && i.kind !== "dictation") return i.title;
-    if (i.kind === "dictation") return `${fmt.long(i.at).split(",")[0]}'s dictations`;
-    if (i.kind === "take") {
+    if (i.kind === "dictation") return isRecent(i.at) ? fmt.day(i.at) : fmt.long(i.at);
+    if (i.kind === "take" && i.state !== "cloud") {
       const full = i.lines.map((l) => l.text).join(" ").trim();
-      if (!full) return "Screen take";
+      if (!full) return "Screen recording";
       const sentence = full.split(/(?<=[.?!])\s/)[0];
       return sentence.length > 64 ? sentence.split(/\s+/).slice(0, 9).join(" ") + "…" : sentence;
     }
@@ -183,43 +169,21 @@
   }
 
   function when(i) {
-    const start = fmt.long(i.at);
-    if (i.state === "cloud") return start;
-    if (i.kind === "dictation") return `${start} · ${i.lines.length} entries from ${fmt.clock(i.lines[0].startMs)} to ${fmt.clock(i.lines.at(-1).startMs)}`;
-    if (i.state === "recording") return `${start} · started ${fmt.clock(i.at)}`;
-    if (i.durationMs == null) return `${start} · ${fmt.clock(i.at)}`;
-    return `${start} · ${fmt.clock(i.at)} to ${fmt.clock(i.at + i.durationMs)}`;
-  }
-
-  function meta(i) {
-    const parts = [];
-    if (i.state === "cloud") return "";
-    if (i.kind === "meeting") {
-      const you = i.lines.filter((l) => l.speaker === "you").length, them = i.lines.length - you;
-      if (i.state !== "transcribing") parts.push(`<span><span class="you">You</span> ${you} · <span class="them">Them</span> ${them}</span>`);
-      if (i.state === "recording") parts.push(`<span class="live">${fmt.dur(Date.now() - i.at)} so far</span>`);
-      else if (i.durationMs != null) parts.push(`<span>${fmt.dur(i.durationMs)}</span>`);
-      if (i.source) parts.push(`<span>${esc(i.source)}</span>`);
-    } else if (i.kind === "take") {
-      parts.push(`<span>${fmt.dur(i.durationMs)}</span>`);
-      const shots = i.media.filter((m) => m.kind === "shot").length, clips = i.media.filter((m) => m.kind === "clip").length, frames = i.media.filter((m) => m.kind === "frame").length;
-      if (clips) parts.push(`<span>${clips} clip${clips > 1 ? "s" : ""}</span>`);
-      if (shots) parts.push(`<span>${shots} shot${shots > 1 ? "s" : ""}</span>`);
-      if (frames) parts.push(`<span>${frames} frames</span>`);
-      if (i.share?.url) parts.push(`<span>Shared</span>`);
-    } else {
-      parts.push(`<span>${i.lines.length} entries</span>`);
-      const words = i.lines.reduce((n, l) => n + l.text.split(/\s+/).length, 0);
-      parts.push(`<span>${words.toLocaleString()} words</span>`);
-    }
-    return parts.join('<span class="sep">·</span>');
+    if (i.kind === "dictation") return isRecent(i.at) ? fmt.long(i.at) : "";
+    const parts = [fmt.long(i.at), fmt.clock(i.at)];
+    if (i.state === "recording") parts.push(`${fmt.dur(Date.now() - i.at)} so far`);
+    else if (i.durationMs != null) parts.push(fmt.dur(i.durationMs));
+    if (i.source) parts.push(i.source);
+    if (i.share?.url) parts.push("Shared");
+    return parts.join(" · ");
   }
 
   function actions(i) {
     const a = [];
-    if (i.state !== "cloud") a.push(`<button class="act is-primary" data-act="copy">${ICON.copy}<span>Copy</span></button>`);
-    if (i.kind === "take" && i.share?.url) a.push(`<button class="act" data-act="link">${ICON.link}<span>Share link</span></button>`);
-    a.push(`<button class="act" data-act="finder" title="${esc(i.files.markdown || i.files.folder)}">${ICON.finder}<span>Reveal</span></button>`);
+    const day = i.kind === "dictation";
+    if (i.kind === "take" && i.share?.url) a.push(`<button class="act" data-act="link">${ICON.link}<span>Copy link</span></button>`);
+    if (!day || i.files.markdown) a.push(`<button class="act" data-act="finder" title="Show in Finder" aria-label="Show in Finder">${ICON.finder}</button>`);
+    if (i.state !== "cloud") a.push(`<button class="act${day ? "" : " is-primary"}" data-act="copy">${ICON.copy}<span>${day ? "Copy all" : "Copy"}</span></button>`);
     return a.join("");
   }
 
@@ -239,7 +203,8 @@
     return "";
   }
 
-  const fixable = (i) => i.kind === "dictation" || (i.kind === "meeting" && i.state === "done");
+  // A dictation made on another Mac has no file here, so it is fixed there.
+  const fixable = (i, l) => (i.kind === "dictation" ? l.file != null : i.kind === "meeting" && i.state === "done");
 
   function lineEl(i, l, idx) {
     const cls = ["line", `is-${i.kind}`];
@@ -255,19 +220,30 @@
           <textarea class="fix" rows="3" spellcheck="true" aria-label="Fix this line">${esc(editing.draft)}</textarea>
           ${editing.error ? `<p class="fix-error" role="alert">${esc(editing.error)}</p>` : ""}
           <div class="fix-bar">
-            <button class="act is-primary" data-act="fix-save">${ICON.check}<span>Save fix</span></button>
+            <button class="act is-primary" data-act="fix-save">${ICON.check}<span>Save</span></button>
             <button class="act" data-act="fix-cancel"><span>Cancel</span></button>
-            <span class="fix-hint">⌘↩ to save. see.computer learns the spellings you fix.</span>
+            <span class="fix-hint">see.computer learns the spellings you fix.</span>
           </div>
         </div>
       </div>`;
     }
-    const edit = fixable(i) ? `<button class="line-edit" data-act="fix" data-idx="${idx}" title="Fix this line">${ICON.edit}</button>` : "";
+    const edit = fixable(i, l) ? `<button class="line-edit" data-act="fix" data-idx="${idx}" title="Fix a word" aria-label="Fix a word">${ICON.edit}</button>` : "";
     return `<div class="${cls.join(" ")}" data-idx="${idx}">
       <span class="line-time" title="${i.kind === "dictation" ? fmt.clockS(l.startMs) : ""}">${time}</span>
-      <div class="line-body">${speaker}${esc(l.text)}</div>
-      <div class="line-tools">${edit}<button class="line-copy" data-act="copy-line" data-idx="${idx}" title="Copy this line">${ICON.copy}</button></div>
+      <div class="line-body">${speaker}${esc(l.text)}${l.mac ? `<span class="line-mac">${esc(l.mac)}</span>` : ""}</div>
+      <div class="line-tools">${edit}<button class="line-copy" data-act="copy-line" data-idx="${idx}" title="Copy" aria-label="Copy">${ICON.copy}</button></div>
     </div>`;
+  }
+
+  function newestEl(i, l, idx) {
+    return `<section class="newest" data-idx="${idx}">
+      <p>${esc(l.text)}</p>
+      <footer>
+        <span class="when">${[fmt.clock(l.startMs), l.mac && esc(l.mac)].filter(Boolean).join(" · ")}</span>
+        ${fixable(i, l) ? `<button class="act" data-act="fix" data-idx="${idx}" title="Fix a word" aria-label="Fix a word">${ICON.edit}</button>` : ""}
+        <button class="act is-primary" data-act="copy-line" data-idx="${idx}">${ICON.copy}<span>Copy</span></button>
+      </footer>
+    </section>`;
   }
 
   function mediaEl(m) {
@@ -281,6 +257,14 @@
   function lines(i) {
     if (i.state === "transcribing" || i.state === "cloud") return `<div class="skeleton"><div class="bone w85"></div><div class="bone w40"></div><div class="bone w60"></div><div class="bone w85"></div></div>`;
     const out = [];
+    if (i.kind === "dictation") {
+      // Newest first. Nobody scrolls to the end of a day to find what they just said.
+      for (let idx = i.lines.length - 1; idx >= 0; idx--) {
+        const lead = i === newest() && idx === i.lines.length - 1 && !(editing?.id === i.id && editing.idx === idx);
+        out.push(lead ? newestEl(i, i.lines[idx], idx) : lineEl(i, i.lines[idx], idx));
+      }
+      return `<div class="lines">${out.join("")}</div>`;
+    }
     const posters = new Set(i.media.filter((m) => m.kind === "clip").map((m) => m.poster));
     const media = i.media.filter((m) => m.kind !== "audio" && !(m.kind === "frame" && posters.has(m.path))).sort((a, b) => a.atMs - b.atMs);
     let mi = 0;
@@ -291,13 +275,6 @@
     while (mi < media.length) out.push(mediaEl(media[mi++]));
     if (!out.length) out.push(`<div class="empty">${i.state === "recording" ? "Nothing said yet." : "No transcript."}</div>`);
     return `<div class="lines">${out.join("")}</div>`;
-  }
-
-  function files(i) {
-    const rows = [[`folder`, i.files.folder]];
-    if (i.files.markdown) rows.push(["markdown", i.files.markdown]);
-    if (i.share?.url) rows.push(["share", i.share.url]);
-    return `<div class="files">${rows.map(([k, v]) => `<div><b>${k}</b> ${esc(v)}</div>`).join("")}</div>`;
   }
 
   function updateMediaSection(current, next) {
@@ -333,16 +310,13 @@
     const d = $("#detail");
     if (currentId === WORDS) return window.seeWords.renderDetail(d);
     const i = items.find((x) => x.id === currentId);
-    if (!i) { d.innerHTML = `<div class="blank">${loaded ? "Pick something on the left." : "Loading your library…"}</div>`; return; }
+    if (!i) { d.innerHTML = `<div class="blank">${!loaded ? "Loading…" : items.length ? "" : "Dictate something and it shows up here."}</div>`; return; }
     const html = `<article class="page">
-      ${kicker(i)}
-      <h1 class="title">${esc(title(i))}</h1>
-      <p class="when">${when(i)}</p>
-      <div class="bar"><div class="bar-meta">${meta(i)}</div><div class="bar-actions">${actions(i)}</div></div>
+      <header class="head"><div><h1 class="title">${esc(title(i))}</h1><p class="when">${esc(when(i))}</p></div>
+        <div class="bar-actions">${actions(i)}</div></header>
       ${notice(i)}
       ${audio(i)}
       ${lines(i)}
-      ${files(i)}
     </article>`;
     const article = $(".page", d);
     if (renderedId === i.id && article && $("audio, video", article)) {
@@ -390,7 +364,7 @@
     if (!btn) return;
     const i = items.find((x) => x.id === currentId);
     if (btn.dataset.act === "copy") copy(i.paste, btn, "Copied");
-    if (btn.dataset.act === "copy-line") copy(i.lines[+btn.dataset.idx].text, btn, "Line copied");
+    if (btn.dataset.act === "copy-line") copy(i.lines[+btn.dataset.idx].text, btn, "Copied");
     if (btn.dataset.act === "link") copy(i.share.url, btn, "Share link copied");
     if (btn.dataset.act === "finder") reveal(i.files.markdown || i.files.folder);
     if (btn.dataset.act === "retry") retry(i, btn);
@@ -412,10 +386,10 @@
     const line = i?.lines[editing.idx];
     if (!line) { editing = null; renderDetail(); return; }
     try {
-      await tauri.core.invoke("library_fix", { id: i.id, startMs: editing.startMs, original: editing.original, edited: editing.draft });
+      await tauri.core.invoke("library_fix", { id: i.kind === "dictation" ? `dictation:${line.file}` : i.id, startMs: editing.startMs, original: editing.original, edited: editing.draft });
       editing = null;
       target = { id: i.id, startMs: line.startMs };
-      toast("Fixed. see.computer learns from it.");
+      toast("Saved");
       await reload();
       renderDetail();
     } catch (error) {
@@ -464,44 +438,36 @@
     const leavingDictionary = kind === "dictionary" && next !== "dictionary";
     if (leavingDictionary) window.seeDictionary.deactivate();
     kind = next;
-    document.querySelectorAll(".chip").forEach((c) => {
+    document.querySelectorAll("[data-kind]").forEach((c) => {
       c.classList.toggle("is-on", c.dataset.kind === kind);
       c.setAttribute("aria-selected", String(c.dataset.kind === kind));
     });
-    $("#search").placeholder = kind === "dictionary" ? "Search words" : "Search everything";
+    $("#search").placeholder = kind === "dictionary" ? "Search words" : "Search";
     if (dictionary()) { dictionary().activate(); return; }
     const rows = visible();
     if (currentId !== WORDS && !rows.some((r) => r.id === currentId)) currentId = rows[0]?.id;
     renderList(); renderDetail();
     if (leavingDictionary) return reload();
   }
-  for (const chip of document.querySelectorAll(".chip")) {
-    chip.addEventListener("click", () => setKind(chip.dataset.kind));
+  for (const button of document.querySelectorAll("[data-kind]")) {
+    button.addEventListener("click", () => setKind(button.dataset.kind));
   }
+  const openSettings = () => tauri.core.invoke("settings_open");
+  $("#words-row").addEventListener("click", () => route(WORDS));
+  $("#settings").addEventListener("click", openSettings);
   $("#search").addEventListener("input", (e) => { query = e.target.value; renderList(); });
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") { e.preventDefault(); $("#search").focus(); $("#search").select(); return; }
+    if (e.metaKey && e.key === ",") { e.preventDefault(); openSettings(); return; }
     if (e.key === "Escape" && document.activeElement === $("#search")) { e.preventDefault(); $("#search").value = ""; query = ""; renderList(); return; }
     if (["INPUT", "TEXTAREA"].includes(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "j" && e.key !== "k") return;
     if (dictionary()) { e.preventDefault(); dictionary().move(e.key === "ArrowDown" || e.key === "j" ? 1 : -1); return; }
-    const ids = [WORDS, ...visible().map((r) => r.id)];
+    const ids = visible().map((r) => r.id);
     const next = ids[ids.indexOf(currentId) + (e.key === "ArrowDown" || e.key === "j" ? 1 : -1)];
     if (next) { e.preventDefault(); select(next); $(`.row[data-id="${CSS.escape(next)}"]`)?.scrollIntoView({ block: "nearest" }); }
   });
 
-  // Appearance
-  const themes = ["auto", "light", "dark"];
-  let theme = params.get("theme") || localStorage.getItem("see.theme") || "auto";
-  function applyTheme() {
-    document.documentElement.classList.add("is-switching");
-    requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove("is-switching")));
-    if (theme === "auto") document.documentElement.removeAttribute("data-theme");
-    else document.documentElement.dataset.theme = theme;
-    $("#theme").textContent = `theme: ${theme}`;
-    localStorage.setItem("see.theme", theme);
-  }
-  $("#theme").addEventListener("click", () => { theme = themes[(themes.indexOf(theme) + 1) % themes.length]; applyTheme(); });
   function reload() {
     if (dictionary()) return;
     pending = true;
@@ -526,7 +492,7 @@
       const changed = !loaded || next.changed.length > 0 || Object.keys(next.versions).length !== items.length;
       for (const item of next.changed) byId.set(item.id, item);
       if (changed) {
-        items = Object.keys(next.versions).map((id) => byId.get(id)).sort((a, b) => b.at - a.at);
+        items = inOrder(Object.keys(next.versions).map((id) => byId.get(id)));
         for (const id of requestedDownloads) {
           if (versions[id] !== next.versions[id]) requestedDownloads.delete(id);
         }
@@ -586,50 +552,20 @@
     const idx = at == null ? -1 : i.lines.findIndex((l) => l.startMs === +at);
     editing = null;
     target = idx >= 0 ? { id, startMs: i.lines[idx].startMs } : null;
-    if (edit && idx >= 0 && fixable(i)) editing = { id, idx, original: i.lines[idx].text, startMs: i.lines[idx].startMs, draft: i.lines[idx].text, error: null };
+    if (edit && idx >= 0 && fixable(i, i.lines[idx])) editing = { id, idx, original: i.lines[idx].text, startMs: i.lines[idx].startMs, draft: i.lines[idx].text, error: null };
     renderList();
     renderDetail();
     $(`.row[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
-  // Marks the day header that is pinned over scrolled rows, for its fade.
-  let headers = [], stuck = null, scrollFrame = 0;
-  function markStuck() {
-    scrollFrame = 0;
-    const list = $("#list");
-    const top = list.getBoundingClientRect().top + 1;
-    let left = 0, right = headers.length;
-    while (left < right) {
-      const mid = Math.floor((left + right) / 2);
-      if (headers[mid].getBoundingClientRect().top < top) left = mid + 1;
-      else right = mid;
-    }
-    const next = list.scrollTop > 0 ? headers[left - 1] : null;
-    if (stuck !== next) {
-      stuck?.classList.remove("is-stuck");
-      next?.classList.add("is-stuck");
-      stuck = next;
-    }
-  }
-  function scheduleScroll() {
-    if (!scrollFrame) scrollFrame = requestAnimationFrame(markStuck);
-  }
-  $("#list").addEventListener("scroll", scheduleScroll, { passive: true });
-  new MutationObserver(() => {
-    headers = $("#list").querySelectorAll(".day");
-    scheduleScroll();
-  }).observe($("#list"), { childList: true });
-
   window.seeLibrary = {
     $, esc, fmt, toast, ICON, GLYPH,
     query: () => query,
     current: () => dictionary() ? null : currentId,
-    count: (text) => { $("#count").textContent = text; },
     open: (id, startMs) => route(startMs == null ? id : `${id}@${startMs}`),
   };
 
   document.addEventListener("DOMContentLoaded", async () => {
-    applyTheme();
     let start = null;
     try { start = decodeURIComponent(location.hash.slice(1)) || null; } catch { start = null; }
     if (params.get("kind")) setKind(params.get("kind"));
