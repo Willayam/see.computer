@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Days, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+
 use crate::cloud;
 use crate::engine::{EngineError, Transcription};
 
@@ -34,6 +36,7 @@ pub enum Cmd {
     /// engine already read, for a transcript that looks wrong.
     Notes(PathBuf, crate::meeting::notes::Mode),
     Tap(u64, PathBuf, Option<String>),
+    Timeline(Timeline),
 }
 
 pub fn parse(mut args: impl Iterator<Item = String>) -> Option<Cmd> {
@@ -96,6 +99,9 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Option<Cmd> {
                 None => None,
             }
         }
+        Some("timeline") => Some(
+            parse_timeline(args, Local::now()).map_or(Cmd::Usage(TIMELINE_USAGE), Cmd::Timeline),
+        ),
         Some("tap") => {
             let seconds = args.next()?.parse().ok()?;
             let path = PathBuf::from(args.next()?);
@@ -103,6 +109,163 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Option<Cmd> {
         }
         _ => None,
     }
+}
+
+const TIMELINE_USAGE: &str = "timeline [--last 10m | --from T] [--to T] | timeline --find \"words\" | timeline frame <T> [out-dir] | timeline take [--last 10m | --from T] [--to T]";
+
+pub enum Timeline {
+    Show {
+        from: DateTime<Local>,
+        to: DateTime<Local>,
+        take: bool,
+    },
+    Find(String),
+    Frame(DateTime<Local>, PathBuf),
+}
+
+fn timeline_time(value: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    for format in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
+        if let Ok(date) = NaiveDateTime::parse_from_str(value, format) {
+            return Local.from_local_datetime(&date).earliest();
+        }
+    }
+    let time = NaiveTime::parse_from_str(value, "%H:%M:%S")
+        .or_else(|_| NaiveTime::parse_from_str(value, "%H:%M"))
+        .ok()?;
+    let today = now.date_naive();
+    let local = Local.from_local_datetime(&today.and_time(time));
+    if let Some(at) = [local.latest(), local.earliest()]
+        .into_iter()
+        .flatten()
+        .find(|at| *at <= now)
+    {
+        return Some(at);
+    }
+    local.earliest()?;
+    Local
+        .from_local_datetime(&today.checked_sub_days(Days::new(1))?.and_time(time))
+        .latest()
+}
+
+fn timeline_arg_time(
+    args: &mut impl Iterator<Item = String>,
+    now: DateTime<Local>,
+) -> Option<DateTime<Local>> {
+    let mut value = args.next()?;
+    if NaiveDate::parse_from_str(&value, "%Y-%m-%d").is_ok() {
+        value.push(' ');
+        value.push_str(&args.next()?);
+    }
+    timeline_time(&value, now)
+}
+
+fn timeline_duration(value: &str) -> Option<chrono::Duration> {
+    let (number, unit) = value.split_at_checked(value.len().checked_sub(1)?)?;
+    let amount = number.parse::<i64>().ok().filter(|amount| *amount > 0)?;
+    let seconds = amount.checked_mul(match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        _ => return None,
+    })?;
+    chrono::Duration::try_seconds(seconds)
+}
+
+fn parse_timeline(args: impl Iterator<Item = String>, now: DateTime<Local>) -> Option<Timeline> {
+    let mut args = args.peekable();
+    match args.peek().map(String::as_str) {
+        Some("frame") => {
+            args.next();
+            let at = timeline_arg_time(&mut args, now)?;
+            let dir = match args.next() {
+                Some(dir) if !dir.is_empty() && !dir.starts_with("--") => PathBuf::from(dir),
+                Some(_) => return None,
+                None => std::env::temp_dir(),
+            };
+            return args.next().is_none().then_some(Timeline::Frame(at, dir));
+        }
+        Some("--find") => {
+            args.next();
+            let words = args
+                .next()
+                .filter(|value| !value.trim().is_empty() && !value.starts_with("--"))?;
+            return args.next().is_none().then_some(Timeline::Find(words));
+        }
+        _ => {}
+    }
+    let take = args.next_if(|arg| arg == "take").is_some();
+    let (mut from, mut to, mut last) = (None, None, None);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--last" if last.is_none() && from.is_none() => {
+                last = Some(timeline_duration(&args.next()?)?)
+            }
+            "--from" if from.is_none() && last.is_none() => {
+                from = Some(timeline_arg_time(&mut args, now)?)
+            }
+            "--to" if to.is_none() => to = Some(timeline_arg_time(&mut args, now)?),
+            _ => return None,
+        }
+    }
+    let to = to.unwrap_or(now);
+    let from = match from {
+        Some(from) => from,
+        None => to.checked_sub_signed(last.unwrap_or_else(|| chrono::Duration::minutes(10)))?,
+    };
+    (from <= to).then_some(Timeline::Show { from, to, take })
+}
+
+fn timeline(command: Timeline) -> i32 {
+    use crate::timeline::show;
+    let root = crate::paths::timeline();
+    let root = root.canonicalize().unwrap_or(root);
+    match command {
+        Timeline::Show {
+            from,
+            to,
+            take: false,
+        } => {
+            print!("{}", show::render(&show::read(&root, from, to), from, to));
+        }
+        Timeline::Find(words) => {
+            let events = show::find(&root, &words, 50);
+            if let (Some(newest), Some(oldest)) = (events.first(), events.last()) {
+                print!(
+                    "{}",
+                    show::render(&events, oldest.event.at, newest.event.at)
+                );
+            } else {
+                println!("No matching timeline events.");
+            }
+        }
+        Timeline::Frame(at, dir) => {
+            let frames = show::frame(&root, at, None, &dir);
+            if frames.is_empty() {
+                eprintln!("No timeline frames available at {at}.");
+                return 1;
+            }
+            for path in frames {
+                println!("{}", path.display());
+            }
+        }
+        Timeline::Show {
+            from,
+            to,
+            take: true,
+        } => {
+            let take = crate::timeline::take_dir()
+                .map_err(crate::clip::PackageError::from)
+                .and_then(|dir| show::take(&root, from, to, &dir));
+            match take {
+                Ok(packaged) => println!("{}", packaged.paste),
+                Err(error) => {
+                    eprintln!("{error}");
+                    return 1;
+                }
+            }
+        }
+    }
+    0
 }
 
 #[test]
@@ -192,6 +355,7 @@ pub fn run(cmd: Cmd) -> i32 {
             }
         },
         Cmd::Tap(seconds, path, bundle) => tap(seconds, path, bundle),
+        Cmd::Timeline(command) => timeline(command),
     }
 }
 
@@ -1004,4 +1168,63 @@ fn words(days: bool) -> i32 {
         println!("in iCloud   {} day files not counted", tally.waiting.len());
     }
     0
+}
+
+#[test]
+fn timeline_parses_clock_times_and_ranges_relative_to_now() {
+    let now = Local.with_ymd_and_hms(2026, 12, 17, 0, 20, 30).unwrap();
+    let command = |args: &[&str]| parse_timeline(args.iter().map(|arg| arg.to_string()), now);
+    assert_eq!(
+        timeline_time("23:55", now),
+        Local.with_ymd_and_hms(2026, 12, 16, 23, 55, 0).single()
+    );
+    assert_eq!(timeline_time("00:20:30", now), Some(now));
+    assert!(
+        matches!(command(&[]), Some(Timeline::Show { from, to, take: false })
+        if to == now && (to - from).num_minutes() == 10)
+    );
+    assert!(
+        matches!(command(&["take", "--last", "45s", "--to", "00:20"]),
+        Some(Timeline::Show { from, to, take: true }) if (to - from).num_seconds() == 45)
+    );
+    for (duration, seconds) in [("30m", 1800), ("2h", 7200)] {
+        assert!(matches!(command(&["--last", duration]),
+            Some(Timeline::Show { from, to, .. }) if (to - from).num_seconds() == seconds));
+    }
+    assert!(
+        matches!(command(&["frame", "2026-12-17", "00:20:30", "frames"]),
+        Some(Timeline::Frame(at, dir)) if at == now && dir == std::path::Path::new("frames"))
+    );
+    assert!(
+        matches!(command(&["--find", "some words"]), Some(Timeline::Find(words)) if words == "some words")
+    );
+}
+
+#[test]
+fn bad_timeline_arguments_return_usage() {
+    for args in [
+        &["timeline", "frame"][..],
+        &["timeline", "frame", "25:00"],
+        &["timeline", "--last", "10"],
+        &["timeline", "--last", "0s"],
+        &["timeline", "--last", "999999999999999h"],
+        &[
+            "timeline",
+            "--from",
+            "2026-12-17 01:00",
+            "--to",
+            "2026-12-17 00:00",
+        ],
+        &["timeline", "--from", "00:00", "--last", "10m"],
+        &["timeline", "--find", "   "],
+        &["timeline", "take", "--find", "words"],
+    ] {
+        assert!(
+            matches!(
+                parse(args.iter().map(|arg| arg.to_string())),
+                Some(Cmd::Usage(_))
+            ),
+            "{args:?}"
+        );
+    }
 }

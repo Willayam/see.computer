@@ -2,6 +2,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -163,6 +164,9 @@ pub enum Msg {
         reply: Sender<bool>,
     },
     UpdateAborted,
+    /// The timeline listens all day, so a dead input is replaced while idle
+    /// rather than at the next press.
+    KeepMicOpen,
     Engine(engine::Event),
     Cloud(u64, cloud::Report),
     Packaged(Turn, Result<Packaged, String>),
@@ -194,6 +198,7 @@ pub struct Wiring {
     pub saved: crate::saved::Saved,
     pub empties: crate::saved::Saved,
     pub sharing: crate::sharing::Sharing,
+    pub timeline: crate::timeline::Timeline,
     pub status: std::sync::Arc<std::sync::Mutex<EngineStatus>>,
     pub gesture: std::sync::Arc<trigger::Gesture>,
 }
@@ -218,6 +223,14 @@ pub const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const PACKAGE_TIMEOUT: Duration = Duration::from_secs(90);
 pub const PASTE_TIMEOUT: Duration = Duration::from_secs(3);
 
+static BUSY: AtomicBool = AtomicBool::new(true);
+
+/// Whether a dictation or take is in progress, or the speech model is still
+/// loading, for background work that must not compete with either.
+pub fn busy() -> bool {
+    BUSY.load(Ordering::Relaxed)
+}
+
 struct Controller {
     session: Session,
     readiness: Readiness,
@@ -241,6 +254,7 @@ struct Controller {
     /// Every sample of the live take sent to the engine so far.
     heard: Vec<f32>,
     sharing: crate::sharing::Sharing,
+    timeline: crate::timeline::Timeline,
     updating: bool,
     idle_since: Option<Instant>,
     pending_output: std::collections::HashSet<Turn>,
@@ -294,6 +308,7 @@ impl Controller {
             recovered: Default::default(),
             heard: Vec::new(),
             sharing: wiring.sharing,
+            timeline: wiring.timeline,
             updating: false,
             idle_since: None,
             pending_output: Default::default(),
@@ -325,6 +340,9 @@ impl Controller {
                 Ok(message) => {
                     let quitting = matches!(message, Msg::Quit);
                     self.step(message);
+                    let free = matches!(self.session, Session::Idle)
+                        && !matches!(self.readiness, Readiness::Loading(_));
+                    BUSY.store(!free, Ordering::Relaxed);
                     if quitting {
                         break;
                     }
@@ -408,6 +426,11 @@ impl Controller {
             if utterance == self.utterance && matches!(self.session, Session::Dictating { .. }) {
                 let _ = self.pill.send(PillEvent::Preview(text));
             }
+            return;
+        }
+        // Not trailed either, since one comes every few seconds all day.
+        if matches!(msg, Msg::KeepMicOpen) {
+            self.keep_mic_open();
             return;
         }
         if matches!(msg, Msg::Quit) {
@@ -525,6 +548,18 @@ impl Controller {
         if message != "Cloud" || from != to {
             self.trail.record(from, message, to);
         }
+    }
+
+    fn keep_mic_open(&mut self) {
+        if !matches!(self.session, Session::Idle) || !crate::setup::microphone_granted() {
+            return;
+        }
+        let opened = match self.mic.as_mut() {
+            Some(mic) => mic.ensure_live(),
+            None => Mic::open(self.mic_source.clone()).map(|mic| self.mic = Some(mic)),
+        };
+        // The next check tries again, and a press still reports the failure.
+        let _ = opened;
     }
 
     fn step_session(&mut self, msg: Msg) {
@@ -977,6 +1012,7 @@ impl Controller {
                 let transcription = result.unwrap_or_else(|_| engine::Transcription::empty());
                 if let Some(text) = &transcription.text {
                     self.history.record(text.as_str(), None);
+                    self.timeline.dictated(text.as_str());
                 }
                 self.spawn_take_package(take, duration_ms, transcription)
             }
@@ -1413,6 +1449,14 @@ impl Controller {
         let turn = self.mint_turn();
         let tx = self.tx.clone();
         let sharing = self.sharing.clone();
+        let ended = chrono::Local::now();
+        // Whoever opens a shared take has no use for it, and need not know.
+        let around = (!self.share_take)
+            .then(|| {
+                let began = ended - chrono::Duration::milliseconds(duration_ms as i64);
+                self.timeline.pointer(began, ended)
+            })
+            .flatten();
         self.pending_output.insert(turn);
         std::thread::spawn(move || {
             let mut captured = Vec::new();
@@ -1445,6 +1489,15 @@ impl Controller {
             let empty = captured.is_empty();
             let result = clip::package_take(take.dir, duration_ms, &transcription, captured)
                 .map(|packaged| {
+                    if let Some(around) = around {
+                        let added = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&packaged.markdown)
+                            .and_then(|mut file| file.write_all(around.as_bytes()));
+                        if let Err(error) = added {
+                            eprintln!("could not point the take at the timeline: {error}");
+                        }
+                    }
                     let paste = if empty {
                         sharing.cancel(take_dir.as_deref());
                         packaged.paste
@@ -1520,6 +1573,7 @@ impl Controller {
         self.ledger
             .context(&id, &self.engine.context_used(), text.as_str());
         self.history.record(text.as_str(), spoken);
+        self.timeline.dictated(text.as_str());
         crate::setup::note_dictation();
         let held = crate::pill::Held {
             text: text.as_str().to_owned(),
@@ -1760,6 +1814,7 @@ pub fn msg_label(message: &Msg) -> &'static str {
         Msg::RetrySaved => "RetrySaved",
         Msg::PrepareUpdate { .. } => "PrepareUpdate",
         Msg::UpdateAborted => "UpdateAborted",
+        Msg::KeepMicOpen => "KeepMicOpen",
         Msg::Engine(engine::Event::Progress(_)) => "EngineProgress",
         Msg::Engine(engine::Event::Ready(_)) => "EngineReady",
         Msg::Engine(engine::Event::Preview(..)) => "EnginePreview",

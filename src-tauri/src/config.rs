@@ -14,6 +14,9 @@ pub struct Config {
     pub meeting_autostart: bool,
     #[serde(default)]
     pub cloud: bool,
+    /// Off until the user turns it on, also for everyone who updates.
+    #[serde(default)]
+    pub timeline: bool,
 }
 
 fn history_default() -> bool {
@@ -28,6 +31,7 @@ impl Default for Config {
             sharing: false,
             meeting_autostart: false,
             cloud: false,
+            timeline: false,
         }
     }
 }
@@ -62,6 +66,7 @@ mod tests {
         assert!(!config.sharing);
         assert!(!config.meeting_autostart);
         assert!(!config.cloud);
+        assert!(!config.timeline);
         assert!(!Config::default().cloud);
     }
 }

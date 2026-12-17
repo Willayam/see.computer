@@ -18,6 +18,7 @@ use crate::menu::{self, Row};
 use crate::pill::{Notice, PillEvent};
 use crate::recents::{self, Payload};
 use crate::session::{EngineStatus, Msg};
+use crate::timeline::{self, Timeline};
 use crate::trigger::{self, Trigger};
 
 const TRIGGERS: [(&str, Trigger); 3] = [
@@ -55,6 +56,9 @@ const LEARNED_IDS: [&str; 8] = [
     "dictionary-learned-6",
     "dictionary-learned-7",
 ];
+const HEARD_IDS: [&str; 5] = ["heard-0", "heard-1", "heard-2", "heard-3", "heard-4"];
+/// How far back "Copy the last 5 minutes" reaches.
+const TIMELINE_TAKE: chrono::Duration = chrono::Duration::minutes(5);
 const WARNING: &str = "exclamationmark.triangle.fill";
 /// Everything the panel is drawn from and everything a pick needs. Rust owns
 /// the whole menu state; the recent-row payloads live here so the native side
@@ -73,6 +77,11 @@ struct Panel {
     meetings: crate::meeting::controller::Meetings,
     meeting_autostart: Arc<AtomicBool>,
     cloud_enabled: Arc<AtomicBool>,
+    timeline: Timeline,
+    /// The first click on "Delete everything" only arms it.
+    erase_armed: Arc<AtomicBool>,
+    /// The words behind the heard rows, as last drawn.
+    heard: Arc<Mutex<Vec<String>>>,
     status: Arc<Mutex<EngineStatus>>,
     settings_expanded: Arc<Mutex<bool>>,
     payloads: Arc<Mutex<Vec<Payload>>>,
@@ -98,6 +107,7 @@ pub struct Wiring {
     pub meetings: crate::meeting::controller::Meetings,
     pub meeting_autostart: Arc<AtomicBool>,
     pub cloud_enabled: Arc<AtomicBool>,
+    pub timeline: Timeline,
 }
 
 pub fn install(app: &AppHandle, wiring: Wiring) -> tauri::Result<()> {
@@ -114,6 +124,7 @@ pub fn install(app: &AppHandle, wiring: Wiring) -> tauri::Result<()> {
         meetings,
         meeting_autostart,
         cloud_enabled,
+        timeline,
     } = wiring;
     let (reread, pokes) = std::sync::mpsc::channel::<()>();
     let panel = Panel {
@@ -129,6 +140,9 @@ pub fn install(app: &AppHandle, wiring: Wiring) -> tauri::Result<()> {
         meetings,
         meeting_autostart,
         cloud_enabled,
+        timeline,
+        erase_armed: Arc::default(),
+        heard: Arc::default(),
         status,
         settings_expanded: Arc::new(Mutex::new(false)),
         payloads: Arc::new(Mutex::new(Vec::new())),
@@ -287,6 +301,7 @@ impl Panel {
         *self.payloads.lock().unwrap_or_else(PoisonError::into_inner) = payloads;
 
         rows.push(Row::Separator);
+        rows.push(submenu("timeline", "Timeline"));
         rows.push(submenu("dictionary", "Dictionary"));
         let settings_expanded = *self
             .settings_expanded
@@ -436,7 +451,56 @@ impl Panel {
         rows
     }
 
+    fn timeline_rows(&self) -> Vec<Row> {
+        let heard = self.timeline.heard();
+        let rows = timeline_rows(
+            &self.timeline.status(),
+            crate::setup::microphone_granted(),
+            &heard,
+            self.sharing.enabled(),
+            self.erase_armed.load(Ordering::Relaxed),
+        );
+        *self.heard.lock().unwrap_or_else(PoisonError::into_inner) = heard;
+        rows
+    }
+
+    /// Packages the last few minutes as a take, shares it when recordings are
+    /// shared, and puts what a take would have pasted on the clipboard.
+    fn copy_timeline(&self) {
+        let (sharing, pill) = (self.sharing.clone(), self.pill.clone());
+        let _ = pill.send(PillEvent::Flash(Notice::Info(
+            "Packaging the last 5 minutes".to_owned(),
+        )));
+        crate::qos::spawn("see-timeline-take", crate::qos::Class::Engine, move || {
+            let now = chrono::Local::now();
+            let result = timeline::take(now - TIMELINE_TAKE, now, &sharing).and_then(|paste| {
+                arboard::Clipboard::new()
+                    .and_then(|mut clipboard| clipboard.set_text(paste))
+                    .map_err(|error| error.to_string())
+            });
+            let _ = pill.send(PillEvent::Flash(match result {
+                Ok(()) => Notice::Copied,
+                Err(error) => Notice::Info(error),
+            }));
+        });
+    }
+
     fn pick(&self, id: &str) -> Option<Vec<Row>> {
+        if id != "timeline-erase" {
+            self.erase_armed.store(false, Ordering::Relaxed);
+        }
+        if let Some(index) = HEARD_IDS.iter().position(|row| *row == id) {
+            let text = self
+                .heard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(index)
+                .cloned();
+            if let Some(text) = text {
+                self.copy(text);
+            }
+            return None;
+        }
         if let Some(index) = LEARNED_IDS.iter().position(|row| *row == id) {
             if let Some(term) = self
                 .learned
@@ -481,6 +545,38 @@ impl Panel {
             "dictionary-edit" => {
                 crate::library::show(&self.app, Some("dictionary".to_owned()));
                 None
+            }
+            "timeline" => Some(self.timeline_rows()),
+            "timeline-toggle" => {
+                self.timeline.set_enabled(!self.timeline.enabled());
+                self.save_config();
+                Some(self.timeline_rows())
+            }
+            "timeline-pause" => {
+                self.timeline.pause(Some(chrono::Duration::hours(1)));
+                Some(self.timeline_rows())
+            }
+            "timeline-resume" => {
+                self.timeline.pause(None);
+                Some(self.timeline_rows())
+            }
+            "timeline-copy" => {
+                self.copy_timeline();
+                None
+            }
+            "timeline-folder" => {
+                open_path(crate::paths::timeline());
+                None
+            }
+            "timeline-erase" => {
+                if self.erase_armed.fetch_xor(true, Ordering::Relaxed) {
+                    self.timeline.erase();
+                    let _ = self.pill.send(PillEvent::Flash(Notice::Info(
+                        "Timeline deleted".to_owned(),
+                    )));
+                    return None;
+                }
+                Some(self.timeline_rows())
             }
             "meeting" => {
                 self.meetings.toggle();
@@ -599,17 +695,17 @@ impl Panel {
             return;
         };
         match payload.pick() {
-            recents::Pick::Copy(text) => {
-                let result =
-                    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
-                match result {
-                    Ok(()) => {
-                        let _ = self.pill.send(PillEvent::Flash(Notice::Copied));
-                    }
-                    Err(error) => eprintln!("could not copy recent item: {error}"),
-                }
-            }
+            recents::Pick::Copy(text) => self.copy(text),
             recents::Pick::Library(id) => crate::library::show(&self.app, Some(id)),
+        }
+    }
+
+    fn copy(&self, text: String) {
+        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)) {
+            Ok(()) => {
+                let _ = self.pill.send(PillEvent::Flash(Notice::Copied));
+            }
+            Err(error) => eprintln!("could not copy from the menu: {error}"),
         }
     }
 
@@ -620,6 +716,7 @@ impl Panel {
             sharing: self.sharing.enabled(),
             meeting_autostart: self.meeting_autostart.load(Ordering::Relaxed),
             cloud: self.cloud_enabled.load(Ordering::Relaxed),
+            timeline: self.timeline.enabled(),
         };
         if let Err(error) = config.save() {
             eprintln!("could not save preferences: {error}");
@@ -633,6 +730,160 @@ fn item(id: &'static str, label: &str, checked: bool, symbol: Option<&'static st
         label: label.to_owned(),
         checked,
         symbol,
+    }
+}
+
+/// What is being recorded, how to stop it, and the quickest ways to get
+/// something back out of it.
+fn timeline_rows(
+    status: &timeline::Status,
+    mic: bool,
+    heard: &[String],
+    shared: bool,
+    erase_armed: bool,
+) -> Vec<Row> {
+    let mut rows = vec![item(
+        "timeline-toggle",
+        "Always record this Mac",
+        status.enabled,
+        None,
+    )];
+    rows.push(Row::Hint(match (status.enabled, status.paused_until) {
+        (false, _) => {
+            "Screens, microphone and system audio. Everything stays on this Mac.".to_owned()
+        }
+        (true, Some(until)) => format!("Paused until {}", until.format("%H:%M")),
+        (true, None) => {
+            let mut parts = match status.screens {
+                0 => Vec::new(),
+                1 => vec!["1 screen".to_owned()],
+                count => vec![format!("{count} screens")],
+            };
+            // The menu is redrawn before the streams are up.
+            let starting = parts.is_empty() && !status.sound && status.problem.is_none();
+            parts.extend(mic.then(|| "microphone".to_owned()));
+            parts.extend(status.sound.then(|| "system audio".to_owned()));
+            if starting {
+                "Starting…".to_owned()
+            } else if parts.is_empty() {
+                "Nothing is being recorded".to_owned()
+            } else {
+                format!("Recording {}", parts.join(", "))
+            }
+        }
+    }));
+    if let Some(problem) = &status.problem {
+        rows.push(item("screen", problem, false, Some(WARNING)));
+    }
+    if let Some(since) = status.since {
+        let size = match status.bytes {
+            bytes if bytes < 1_000_000_000 => format!("{} MB", bytes / 1_000_000),
+            bytes => format!("{:.1} GB", bytes as f64 / 1e9),
+        };
+        rows.push(Row::Hint(format!(
+            "{size} since {}",
+            since.format("%-d %b")
+        )));
+    }
+    if status.enabled {
+        rows.push(if status.paused_until.is_some() {
+            item("timeline-resume", "Resume", false, Some("play.circle"))
+        } else {
+            item(
+                "timeline-pause",
+                "Pause for 1 hour",
+                false,
+                Some("pause.circle"),
+            )
+        });
+    }
+    if status.since.is_none() {
+        return rows;
+    }
+    rows.push(Row::Separator);
+    rows.push(item(
+        "timeline-copy",
+        if shared {
+            "Share a link to the last 5 minutes"
+        } else {
+            "Copy the last 5 minutes"
+        },
+        false,
+        Some("clock.arrow.circlepath"),
+    ));
+    if !heard.is_empty() {
+        rows.push(Row::Hint("Heard just now. Click to copy".to_owned()));
+        rows.extend(HEARD_IDS.iter().zip(heard).map(|(id, text)| Row::Line {
+            id,
+            label: text.clone(),
+            symbol: "quote.bubble",
+        }));
+    }
+    rows.push(Row::Separator);
+    rows.push(item("timeline-folder", "Open Timeline Folder", false, None));
+    rows.push(item(
+        "timeline-erase",
+        if erase_armed {
+            "Click again to delete everything"
+        } else {
+            "Delete Everything…"
+        },
+        false,
+        Some("trash"),
+    ));
+    rows
+}
+
+#[cfg(test)]
+mod timeline_tests {
+    use super::*;
+
+    fn label(row: &Row) -> &str {
+        match row {
+            Row::Hint(label)
+            | Row::Item { label, .. }
+            | Row::Submenu { label, .. }
+            | Row::Line { label, .. }
+            | Row::Disclosure { label, .. } => label,
+            Row::Separator => "",
+        }
+    }
+
+    #[test]
+    fn off_offers_only_the_switch_and_says_where_it_goes() {
+        let rows = timeline_rows(&timeline::Status::default(), true, &[], false, false);
+        assert_eq!(rows.len(), 2);
+        assert!(label(&rows[1]).contains("stays on this Mac"));
+    }
+
+    #[test]
+    fn the_status_names_what_is_recorded_and_what_is_wrong() {
+        let mut status = timeline::Status {
+            enabled: true,
+            screens: 2,
+            sound: true,
+            bytes: 2_140_000_000,
+            since: chrono::NaiveDate::from_ymd_opt(2026, 12, 3),
+            ..Default::default()
+        };
+        let rows = timeline_rows(&status, true, &["hello".into()], false, false);
+        assert_eq!(
+            label(&rows[1]),
+            "Recording 2 screens, microphone, system audio"
+        );
+        assert_eq!(label(&rows[2]), "2.1 GB since 3 Dec");
+        assert!(rows.iter().any(|row| label(row) == "hello"));
+
+        status.screens = 0;
+        status.sound = false;
+        status.problem = Some("Allow Screen Recording".into());
+        let rows = timeline_rows(&status, false, &[], false, true);
+        assert_eq!(label(&rows[1]), "Nothing is being recorded");
+        assert_eq!(label(&rows[2]), "Allow Screen Recording");
+        assert_eq!(
+            label(rows.last().unwrap()),
+            "Click again to delete everything"
+        );
     }
 }
 

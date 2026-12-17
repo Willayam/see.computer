@@ -60,7 +60,7 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn is_echo(you: &Segment, them: &[Segment]) -> bool {
+pub(crate) fn is_echo(you: &Segment, them: &[Segment]) -> bool {
     let yours = words(&you.text);
     if yours.is_empty() {
         return true;

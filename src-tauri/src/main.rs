@@ -39,6 +39,7 @@ mod sounds_like;
 mod tally;
 mod target;
 mod text;
+mod timeline;
 mod tray;
 mod trigger;
 mod updater;
@@ -99,6 +100,7 @@ fn main() {
     let cloud_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(config.cloud));
     let (meetings, meetings_thread) =
         meeting::controller::spawn(pill_tx.clone(), meeting_autostart.clone());
+    let (timeline, timeline_thread) = timeline::Timeline::start(config.timeline, tx.clone());
     let updater = updater::Updater::new(tx.clone(), pill_tx.clone());
     let status = std::sync::Arc::new(std::sync::Mutex::new(session::EngineStatus::Loading {
         phase: engine::Phase::Downloading,
@@ -121,6 +123,7 @@ fn main() {
             saved: saved.clone(),
             empties: saved::Saved::at(paths::empty_takes()),
             sharing: sharing.clone(),
+            timeline: timeline.clone(),
             status: status.clone(),
             gesture: gesture.clone(),
         },
@@ -136,6 +139,7 @@ fn main() {
     let setup_status = status;
     let dictionary = dictionary::Dictionary::new(setup_ledger.clone());
     let setup_meetings = meetings.clone();
+    let setup_timeline = timeline.clone();
     let app = tauri::Builder::default()
         .manage(dictionary)
         .plugin(hotkeys::plugin(tx.clone()))
@@ -187,6 +191,7 @@ fn main() {
                     meetings: setup_meetings,
                     meeting_autostart,
                     cloud_enabled,
+                    timeline: setup_timeline,
                 },
             )?;
             setup::install(app.handle(), setup_trigger.clone(), setup_status, setup_tx);
@@ -201,10 +206,15 @@ fn main() {
         .expect("see.computer failed to start");
     let mut controller = Some(controller);
     let mut meetings_thread = Some(meetings_thread);
+    let mut timeline_thread = Some(timeline_thread);
     app.run(move |_, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             meetings.quit();
             if let Some(handle) = meetings_thread.take() {
+                let _ = handle.join();
+            }
+            timeline.quit();
+            if let Some(handle) = timeline_thread.take() {
                 let _ = handle.join();
             }
             let _ = tx.send(session::Msg::Quit);

@@ -8,13 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-static NSString *Recognize(CGImageRef image) {
-    if (!image) return nil;
+NSString *SeeRecognize(VNImageRequestHandler *handler) {
     VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
     request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
     request.usesLanguageCorrection = NO;
     request.recognitionLanguages = @[@"en-US", @"sv-SE"];
-    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
     if (![handler performRequests:@[request] error:nil]) return nil;
 
     NSArray *observations = [request.results sortedArrayUsingComparator:
@@ -31,6 +29,11 @@ static NSString *Recognize(CGImageRef image) {
         if (line.length) [lines addObject:line];
     }
     return [lines componentsJoinedByString:@"\n"];
+}
+
+static NSString *Recognize(CGImageRef image) {
+    if (!image) return nil;
+    return SeeRecognize([[VNImageRequestHandler alloc] initWithCGImage:image options:@{}]);
 }
 
 static char *CopyJSON(NSArray *items) {

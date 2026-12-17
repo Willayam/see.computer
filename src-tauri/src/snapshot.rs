@@ -154,7 +154,7 @@ fn take_string(pointer: *mut c_char) -> Option<String> {
     Some(text)
 }
 
-fn json<T: serde::de::DeserializeOwned + Default>(pointer: *mut c_char) -> T {
+pub(crate) fn json<T: serde::de::DeserializeOwned + Default>(pointer: *mut c_char) -> T {
     take_string(pointer)
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
