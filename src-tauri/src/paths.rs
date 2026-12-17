@@ -76,6 +76,15 @@ pub fn shadow() -> PathBuf {
         .unwrap_or_else(|| app_support().join("shadow"))
 }
 
+/// The always-on record. Application Support rather than Documents, because
+/// iCloud uploads Documents and this must never leave the Mac by itself.
+/// Spotlight skips a folder by its `.noindex` ending.
+pub fn timeline() -> PathBuf {
+    std::env::var_os("SEE_COMPUTER_TIMELINE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app_support().join("timeline.noindex"))
+}
+
 /// Per-dictation audio duration and word count.
 pub fn speed_log() -> PathBuf {
     std::env::var_os("SEE_COMPUTER_SPEED_LOG")

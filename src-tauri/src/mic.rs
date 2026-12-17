@@ -450,15 +450,17 @@ fn append_input(
             .fetch_max(peak.to_bits(), Ordering::Relaxed);
     }
     level_tap().push(data, rate, channels);
-    if let Ok(sink) = meeting_sink().try_lock() {
-        if let Some(tx) = sink.as_ref() {
-            let _ = tx.send(Block {
-                stream_id: shared.stream_id,
-                captured_at: info.timestamp().capture,
-                samples: data.to_vec(),
-                rate,
-                channels,
-            });
+    for sink in [meeting_sink(), timeline_sink()] {
+        if let Ok(sink) = sink.try_lock() {
+            if let Some(tx) = sink.as_ref() {
+                let _ = tx.send(Block {
+                    stream_id: shared.stream_id,
+                    captured_at: info.timestamp().capture,
+                    samples: data.to_vec(),
+                    rate,
+                    channels,
+                });
+            }
         }
     }
 }
@@ -471,12 +473,32 @@ pub struct Block {
     pub channels: u16,
 }
 
+type Sink = Mutex<Option<std::sync::mpsc::Sender<Block>>>;
+
 /// Raw device input copied out while a meeting records. A static for the same
 /// reason as `level_tap`: the session owns the stream and a meeting only listens.
-pub fn meeting_sink() -> &'static Mutex<Option<std::sync::mpsc::Sender<Block>>> {
-    static SINK: std::sync::OnceLock<Mutex<Option<std::sync::mpsc::Sender<Block>>>> =
-        std::sync::OnceLock::new();
-    SINK.get_or_init(|| Mutex::new(None))
+pub fn meeting_sink() -> &'static Sink {
+    static SINK: Sink = Mutex::new(None);
+    &SINK
+}
+
+/// The same input copied out for as long as the timeline is on.
+pub fn timeline_sink() -> &'static Sink {
+    static SINK: Sink = Mutex::new(None);
+    &SINK
+}
+
+/// Now on the clock `Block::captured_at` is read from. CPAL's CoreAudio
+/// capture timestamps use the Mac's host clock across device changes.
+pub fn input_time() -> cpal::StreamInstant {
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioGetCurrentHostTime() -> u64;
+        fn AudioConvertHostTimeToNanos(time: u64) -> u64;
+    }
+    cpal::StreamInstant::from_nanos(unsafe {
+        AudioConvertHostTimeToNanos(AudioGetCurrentHostTime())
+    })
 }
 
 /// The last ~100 ms of mono input, read by the pill's level emitter at ~30 Hz.

@@ -105,6 +105,7 @@ fn test_controller_with_fixture(
     let (pill_tx, pill_rx) = std::sync::mpsc::channel();
     let mut controller = Controller::for_test(Wiring {
         sharing: crate::sharing::Sharing::disabled(),
+        timeline: crate::timeline::Timeline::off(),
         mic: mic::Source::Replay(fixture(&dir, seconds, sample)),
         engine: engine::Loader::Canned("hello world".to_owned()),
         cloud: cloud::Cloud::off(),

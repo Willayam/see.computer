@@ -73,6 +73,36 @@ Choose **Record a meeting** in the Mac menu to record your microphone and system
 
 Run `see-computer notes --full <meeting-folder>` to transcribe the audio again. The app carries corrections over when the same words appear at the same time. If it cannot carry a correction, it keeps the earlier transcript in `meeting.previous.md` beside `meeting.md`.
 
+## Timeline
+
+Turn on **Timeline > Always record this Mac** in the menu, and see.computer records every connected screen, the microphone and the sound the Mac plays until you turn it off. It is off by default. The Globe gestures work the same either way.
+
+Use it to get back what no shortcut caught. The Timeline menu lists the last five things the microphone heard, so words you dictated into another app are one click from the clipboard. **Copy the last 5 minutes** packages them as a take. With **Make recordings shareable** on, the same row copies a link.
+
+An agent on the same Mac can read all of it.
+
+```sh
+alias see-computer=/Applications/see.computer.app/Contents/MacOS/see-computer
+see-computer timeline --last 10m                  # what was said, played and shown
+see-computer timeline --from 14:00 --to 14:20
+see-computer timeline --find "invoice"            # newest first
+see-computer timeline frame 14:05:30              # each screen at that moment, as JPEG
+see-computer timeline take --last 5m              # a take folder to hand on
+```
+
+While the timeline is on, each `take.md` also ends with the command that shows the minutes around that take. A shared take leaves the command out.
+
+The files are in `~/Library/Application Support/see.computer/timeline.noindex/`, one folder for every five minutes, and the `README.md` there describes them. `events.jsonl` has the speech and the screen text with their times. Sound is AAC with the silence left out. Screens are HEVC movies at up to two frames a second that skip frames where nothing changed. The timeline keeps at most 20 GB and leaves 10 GB of the disk free. It deletes the oldest movies first, then the oldest sound. Text goes only when text alone is over the 20 GB. Takes you cut from the timeline stay in its `takes` folder until you delete them.
+
+It needs the Screen Recording permission, and macOS shows its recording indicator while it runs.
+
+- Nothing in the timeline is uploaded unless you share those five minutes. The folder is outside iCloud, Time Machine and Spotlight, and other accounts on the Mac cannot open it.
+- The windows of 1Password, Apple Passwords, Keychain Access, Bitwarden, Dashlane, LastPass and KeePassXC are left out of the picture. Private browser windows are not, so use **Pause for 1 hour**.
+- A locked Mac records sound only.
+- It records the people around you and the people on your calls. Ask them where the law or good manners require it.
+- A pause lasts through a restart.
+- **Delete Everything** in the menu deletes every recording, and the takes you cut from them. A link you shared stays up until it expires or you remove it.
+
 ## Custom vocabulary
 
 Parakeet has never heard `Tauri` or `pnpm`, so it writes down the nearest thing it knows. Put the words it keeps missing in `~/Documents/see.computer/vocabulary.md`, one per line, and they are pushed into the decoder while it is still choosing — not substituted afterwards, which could not tell `Tauri` from the `tao ry` that a different sentence really did say.
@@ -117,8 +147,8 @@ Setup asks for Microphone and Accessibility. macOS asks for Screen Recording the
 Another dictation app listening on the same key doubles every input. Quit the other app or give it a different trigger.
 
 - **Accessibility**: needed to detect the hold-to-talk key and press Command+V in the app you are dictating into. Without it the text is still on your clipboard and the pill says so. After a paste it also reads that one text field for up to 90 seconds, to learn from words you fix there. In Electron apps this turns on the app's accessibility tree, as a screen reader would.
-- **Microphone**: dictation, and the audio track of recordings.
-- **Screen Recording**: screenshots and clips.
+- **Microphone**: dictation, the audio track of recordings, and the timeline.
+- **Screen Recording**: screenshots, clips and the timeline, including its system audio.
 
 ## Verify it without a microphone
 
@@ -126,6 +156,7 @@ Environment variables provide deterministic seams for local checks.
 
 - `SEE_COMPUTER_AUDIO_FILE=<wav>` replaces the microphone. Every dictation returns that file's audio.
 - `SEE_COMPUTER_STATE_LOG=<path>` overrides the default local trace at `~/Library/Application Support/see.computer/events.tsv`. It records trigger/Shift edges, listener recovery, and controller transitions as `<unix ms>\t<from>\t<message>\t<to>`. It contains no typed characters, audio, or transcripts. The log starts over at 1 MiB.
+- `SEE_COMPUTER_TIMELINE_DIR=<directory>` moves the timeline, for the app and for `see-computer timeline`.
 - `SEE_COMPUTER_HISTORY_DIR=<directory>` writes dictation history directly to that directory without fallback or healing.
 - `SEE_COMPUTER_CLOUD_KEY` supplies the AssemblyAI key in place of Keychain.
 - `SEE_COMPUTER_CLOUD_URL` overrides the AssemblyAI WebSocket endpoint. A local fake server can use `ws://`.

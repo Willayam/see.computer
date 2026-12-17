@@ -51,6 +51,12 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=Vision");
     println!("cargo:rustc-link-lib=framework=CoreText");
     println!("cargo:rerun-if-changed=native/ocr.m");
+    cc::Build::new()
+        .file("native/timeline.m")
+        .flag("-fobjc-arc")
+        .flag("-mmacosx-version-min=14.0")
+        .compile("seetimeline");
+    println!("cargo:rerun-if-changed=native/timeline.m");
     // Only the windows a capability names may call these, so the pill keeps
     // no invoke surface at all.
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(

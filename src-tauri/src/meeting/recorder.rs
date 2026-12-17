@@ -33,13 +33,7 @@ pub struct Mac;
 
 impl System for Mac {
     fn input_time(&self) -> StreamInstant {
-        // CPAL's CoreAudio capture timestamps use the Mac's host clock across device changes.
-        #[link(name = "CoreAudio", kind = "framework")]
-        extern "C" {
-            fn AudioGetCurrentHostTime() -> u64;
-            fn AudioConvertHostTimeToNanos(time: u64) -> u64;
-        }
-        StreamInstant::from_nanos(unsafe { AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()) })
+        crate::mic::input_time()
     }
 
     fn processes(&self) -> Result<Vec<AudioProcess>, String> {

@@ -32,6 +32,14 @@ const NEARBY_FRAME_TOLERANCE_MS: i32 = 500;
 
 extern "C" {
     fn sc_clip_duration_seconds(path: *const c_char) -> f64;
+    fn sc_frame_jpeg_with_tolerances(
+        path: *const c_char,
+        at_ns: c_longlong,
+        max_width: c_int,
+        before_ms: c_int,
+        after_ms: c_int,
+        out_path: *const c_char,
+    ) -> c_int;
     fn sc_frame_jpeg(
         path: *const c_char,
         at_ms: c_longlong,
@@ -622,6 +630,16 @@ fn extract_frame(mov: &Path, at_ms: u64, tolerance_ms: i32, out: &Path) -> bool 
             tolerance_ms,
             out.as_ptr(),
         ) == 0
+    }
+}
+
+pub(crate) fn extract_frame_at_or_before(mov: &Path, at_ns: i64, out: &Path) -> bool {
+    let (Some(mov), Some(out)) = (c_path(mov), c_path(out)) else {
+        return false;
+    };
+    unsafe {
+        sc_frame_jpeg_with_tolerances(mov.as_ptr(), at_ns, FRAME_MAX_WIDTH, -1, 0, out.as_ptr())
+            == 0
     }
 }
 
