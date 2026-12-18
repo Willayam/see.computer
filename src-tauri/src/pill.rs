@@ -502,6 +502,26 @@ fn configure_hud(window: &WebviewWindow) {
         }
         let _: () = msg_send![window, orderFrontRegardless];
     }
+    draw_when_covered(window);
+}
+
+/// WebKit stops drawing a page whose window AppKit reports as covered. After a
+/// display change that report can stay wrong until something else redraws the
+/// screen, and a take then runs with an empty pill.
+fn draw_when_covered(window: &WebviewWindow) {
+    let _ = window.with_webview(|webview| unsafe {
+        use objc2::runtime::AnyObject;
+        use objc2::{msg_send, sel};
+        let Some(view) = webview.inner().cast::<AnyObject>().as_ref() else {
+            return;
+        };
+        // Private to WebKit, so a release without it keeps the old behaviour.
+        let setter = sel!(_setWindowOcclusionDetectionEnabled:);
+        let known: bool = msg_send![view, respondsToSelector: setter];
+        if known {
+            let _: () = msg_send![view, _setWindowOcclusionDetectionEnabled: false];
+        }
+    });
 }
 
 /// The card's width depends on the text, which only the webview can measure.
