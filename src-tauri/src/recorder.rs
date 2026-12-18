@@ -130,8 +130,15 @@ impl Recorder {
                 source,
             })?;
         }
-        let child = std::process::Command::new(&self.program)
-            .arg("-x")
+        let mut command = std::process::Command::new(&self.program);
+        command.arg("-x");
+        // Without -D, screencapture shoots only the main display, which is not
+        // the one the user points at when they work on another.
+        let display = unsafe { see_pointer_display_number() };
+        if display > 0 {
+            command.arg(format!("-D{display}"));
+        }
+        let child = command
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -419,6 +426,7 @@ extern "C" {
     ) -> i32;
     fn see_recording_cancel(handle: *mut c_void);
     fn see_recording_release(handle: *mut c_void);
+    fn see_pointer_display_number() -> std::ffi::c_int;
 }
 
 pub struct Finished(pub Result<(), Error>);

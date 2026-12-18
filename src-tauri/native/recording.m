@@ -1,6 +1,9 @@
 // ScreenCaptureKit display recording with independently captured microphone audio.
 // Rust owns one retained SeeRecording handle and asks it to stop on a worker thread.
+// The recording shows the display under the pointer and follows the pointer to
+// another display, because "this" in a take means what the pointer is on.
 
+#import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
@@ -28,6 +31,42 @@ static void SeeCopyError(char *buffer, size_t capacity, NSString *message) {
 
 typedef void (^SeeStopCompletion)(NSError *_Nullable error);
 
+/// How often the recording checks which display the pointer is on. A move
+/// counts once the pointer stays two checks, so passing over a display does not.
+static const int64_t SeePointerCheckNs = 250 * NSEC_PER_MSEC;
+
+static CGDirectDisplayID SeePointerDisplay(void) {
+    CGEventRef event = CGEventCreate(NULL);
+    if (event == NULL) return CGMainDisplayID();
+    CGPoint point = CGEventGetLocation(event);
+    CFRelease(event);
+    CGDirectDisplayID display = kCGNullDirectDisplay;
+    uint32_t count = 0;
+    if (CGGetDisplaysWithPoint(point, 1, &display, &count) != kCGErrorSuccess || count == 0) {
+        return CGMainDisplayID();
+    }
+    return display;
+}
+
+static NSString *SeeDisplayName(CGDirectDisplayID display) {
+    for (NSScreen *screen in NSScreen.screens) {
+        NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+        if (number.unsignedIntValue == display && screen.localizedName.length > 0) {
+            return screen.localizedName;
+        }
+    }
+    return CGDisplayIsBuiltin(display) ? @"Built-in display"
+                                       : [NSString stringWithFormat:@"Display %u", display];
+}
+
+/// The encoded size for one display, at most 2560x1440.
+static CGSize SeeOutputSize(SCDisplay *display) {
+    double scale = MIN(1.0, MIN(2560.0 / MAX(1, display.width),
+                                1440.0 / MAX(1, display.height)));
+    return CGSizeMake(MAX(2, floor(display.width * scale / 2.0) * 2),
+                      MAX(2, floor(display.height * scale / 2.0) * 2));
+}
+
 @interface SeeRecording : NSObject <SCStreamOutput, SCStreamDelegate,
                                     AVCaptureAudioDataOutputSampleBufferDelegate,
                                     AVAssetWriterDelegate>
@@ -37,6 +76,11 @@ typedef void (^SeeStopCompletion)(NSError *_Nullable error);
 @property(nonatomic) dispatch_queue_t sampleQueue;
 @property(nonatomic) dispatch_queue_t segmentQueue;
 @property(nonatomic, strong) SCStream *stream;
+@property(nonatomic, strong) SCShareableContent *content;
+@property(nonatomic) CGDirectDisplayID shownDisplay;
+@property(nonatomic) CGDirectDisplayID nextDisplay;
+@property(nonatomic) dispatch_source_t pointerTimer;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *shown;
 @property(nonatomic, strong) AVCaptureSession *audioSession;
 @property(nonatomic, strong) AVCaptureAudioDataOutput *audioOutput;
 @property(nonatomic, strong) AVAssetWriter *writer;
@@ -135,52 +179,33 @@ typedef void (^SeeStopCompletion)(NSError *_Nullable error);
         return;
     }
 
-    CGDirectDisplayID mainDisplayID = CGMainDisplayID();
-    SCDisplay *display = nil;
-    for (SCDisplay *candidate in content.displays) {
-        if (candidate.displayID == mainDisplayID) {
-            display = candidate;
-            break;
-        }
-    }
+    self.content = content;
+    SCDisplay *display = [self displayWithID:SeePointerDisplay()]
+        ?: [self displayWithID:CGMainDisplayID()];
     if (display == nil) {
-        [self failSetup:SeeError(13, @"The main display is unavailable to ScreenCaptureKit")];
+        [self failSetup:SeeError(13, @"No display is available to ScreenCaptureKit")];
         return;
     }
 
+    // One size fits every display, so a move to another display keeps the
+    // movie's dimensions and only letterboxes a display of another shape.
+    CGSize size = CGSizeZero;
+    for (SCDisplay *candidate in content.displays) {
+        CGSize fit = SeeOutputSize(candidate);
+        size = CGSizeMake(MAX(size.width, fit.width), MAX(size.height, fit.height));
+    }
+    NSInteger width = (NSInteger)size.width;
+    NSInteger height = (NSInteger)size.height;
+
     NSError *error = nil;
     if (![self prepareFiles:&error] || ![self prepareMicrophone:&error] ||
-        ![self prepareWriterForDisplay:display error:&error]) {
+        ![self prepareWriterWidth:width height:height error:&error]) {
         [self failSetup:error ?: SeeError(14, @"Recorder setup failed")];
         return;
     }
 
-    SCRunningApplication *ownApplication = nil;
-    for (SCRunningApplication *application in content.applications) {
-        if (application.processID == getpid()) {
-            ownApplication = application;
-            break;
-        }
-    }
-    SCContentFilter *filter;
-    if (ownApplication != nil) {
-        filter = [[SCContentFilter alloc] initWithDisplay:display
-                                    excludingApplications:@[ ownApplication ]
-                                         exceptingWindows:@[]];
-    } else {
-        NSArray<SCWindow *> *ownWindows = [content.windows
-            filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SCWindow *window,
-                                                                               NSDictionary *_) {
-                return window.owningApplication.processID == getpid();
-            }]];
-        filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:ownWindows];
-    }
-
+    SCContentFilter *filter = [self filterForDisplay:display];
     SCStreamConfiguration *configuration = [SCStreamConfiguration new];
-    double scale = MIN(1.0, MIN(2560.0 / MAX(1, display.width),
-                                1440.0 / MAX(1, display.height)));
-    NSInteger width = MAX(2, (NSInteger)floor(display.width * scale / 2.0) * 2);
-    NSInteger height = MAX(2, (NSInteger)floor(display.height * scale / 2.0) * 2);
     configuration.width = width;
     configuration.height = height;
     configuration.minimumFrameInterval = CMTimeMake(1, 15);
@@ -208,6 +233,8 @@ typedef void (^SeeStopCompletion)(NSError *_Nullable error);
     [self.writer startSessionAtSourceTime:kCMTimeZero];
     self.acceptingSamples = YES;
     [self startVideoTimer];
+    [self showDisplay:display.displayID];
+    [self startPointerTimer];
     [self.audioSession startRunning];
     if (!self.audioSession.isRunning) {
         [self failSetup:SeeError(17, @"The default microphone did not start")];
@@ -225,6 +252,88 @@ typedef void (^SeeStopCompletion)(NSError *_Nullable error);
             }
         });
     }];
+}
+
+- (SCDisplay *)displayWithID:(CGDirectDisplayID)displayID {
+    for (SCDisplay *candidate in self.content.displays) {
+        if (candidate.displayID == displayID) return candidate;
+    }
+    return nil;
+}
+
+- (SCContentFilter *)filterForDisplay:(SCDisplay *)display {
+    for (SCRunningApplication *application in self.content.applications) {
+        if (application.processID == getpid()) {
+            return [[SCContentFilter alloc] initWithDisplay:display
+                                      excludingApplications:@[ application ]
+                                           exceptingWindows:@[]];
+        }
+    }
+    NSArray<SCWindow *> *ownWindows = [self.content.windows
+        filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SCWindow *window,
+                                                                           NSDictionary *_) {
+            return window.owningApplication.processID == getpid();
+        }]];
+    return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:ownWindows];
+}
+
+- (void)startPointerTimer {
+    self.pointerTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.controlQueue);
+    dispatch_source_set_timer(self.pointerTimer,
+                              dispatch_time(DISPATCH_TIME_NOW, SeePointerCheckNs),
+                              SeePointerCheckNs, 20 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(self.pointerTimer, ^{
+        [self followPointer];
+    });
+    dispatch_resume(self.pointerTimer);
+}
+
+- (void)followPointer {
+    if (self.stopping || self.completed || self.stream == nil) return;
+    CGDirectDisplayID under = SeePointerDisplay();
+    if (under == self.shownDisplay) {
+        self.nextDisplay = kCGNullDirectDisplay;
+        return;
+    }
+    if (under != self.nextDisplay) {
+        self.nextDisplay = under;
+        return;
+    }
+    SCDisplay *display = [self displayWithID:under];
+    if (display == nil) return;
+    self.nextDisplay = kCGNullDirectDisplay;
+    [self showDisplay:under];
+    [self.stream updateContentFilter:[self filterForDisplay:display]
+                   completionHandler:^(NSError *error) {
+        if (error != nil) NSLog(@"see.computer could not follow the pointer: %@", error);
+    }];
+}
+
+/// Notes which display the movie shows from now on, in `displays.json` beside
+/// the segments, so the take can say what the clip shows and what it leaves out.
+- (void)showDisplay:(CGDirectDisplayID)displayID {
+    self.shownDisplay = displayID;
+    if (self.shown == nil) self.shown = [NSMutableArray array];
+    CMTime now = CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), self.hostOrigin);
+    int64_t atMs = MAX(0, (int64_t)llround(CMTimeGetSeconds(now) * 1000.0));
+    [self.shown addObject:@{@"atMs" : @(atMs), @"display" : @(displayID)}];
+
+    NSMutableArray<NSDictionary *> *displays = [NSMutableArray array];
+    for (SCDisplay *candidate in self.content.displays) {
+        [displays addObject:@{
+            @"id" : @(candidate.displayID),
+            @"name" : SeeDisplayName(candidate.displayID),
+            @"main" : CGDisplayIsMain(candidate.displayID) ? @YES : @NO,
+        }];
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"displays" : displays, @"shown" : self.shown}
+                                                   options:NSJSONWritingPrettyPrinted
+                                                     error:nil];
+    NSURL *url = [self.segmentURL URLByAppendingPathComponent:@"displays.json"];
+    NSError *error = nil;
+    if (json == nil || ![json writeToURL:url options:NSDataWritingAtomic error:&error]) {
+        NSLog(@"see.computer could not note the recorded display: %@", error);
+    }
 }
 
 - (void)startVideoTimer {
@@ -312,12 +421,7 @@ typedef void (^SeeStopCompletion)(NSError *_Nullable error);
     return YES;
 }
 
-- (BOOL)prepareWriterForDisplay:(SCDisplay *)display error:(NSError **)error {
-    double scale = MIN(1.0, MIN(2560.0 / MAX(1, display.width),
-                                1440.0 / MAX(1, display.height)));
-    NSInteger width = MAX(2, (NSInteger)floor(display.width * scale / 2.0) * 2);
-    NSInteger height = MAX(2, (NSInteger)floor(display.height * scale / 2.0) * 2);
-
+- (BOOL)prepareWriterWidth:(NSInteger)width height:(NSInteger)height error:(NSError **)error {
     AVAssetWriter *writer = [[AVAssetWriter alloc] initWithContentType:UTTypeMPEG4Movie];
     writer.outputFileTypeProfile = AVFileTypeProfileMPEG4AppleHLS;
     writer.preferredOutputSegmentInterval = CMTimeMake(1, 1);
@@ -532,6 +636,10 @@ typedef void (^SeeStopCompletion)(NSError *_Nullable error);
 - (void)beginShutdown {
     if (self.shutdownStarted) return;
     self.shutdownStarted = YES;
+    if (self.pointerTimer != nil) {
+        dispatch_source_cancel(self.pointerTimer);
+        self.pointerTimer = nil;
+    }
     [self.audioOutput setSampleBufferDelegate:nil queue:NULL];
     [self.audioSession stopRunning];
     SCStream *stream = self.stream;
@@ -663,6 +771,19 @@ void see_recording_cancel(void *handle) {
     if (handle == NULL) return;
     SeeRecording *recording = (__bridge SeeRecording *)handle;
     [recording requestStop:YES completion:nil];
+}
+
+/// The pointer's display as `screencapture -D` numbers it: active displays in
+/// CoreGraphics order, main first, counted from 1. Zero when unknown.
+int see_pointer_display_number(void) {
+    CGDirectDisplayID pointer = SeePointerDisplay();
+    CGDirectDisplayID displays[32];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(32, displays, &count) != kCGErrorSuccess) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (displays[i] == pointer) return (int)i + 1;
+    }
+    return 0;
 }
 
 void see_recording_release(void *handle) {

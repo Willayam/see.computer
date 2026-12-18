@@ -2,13 +2,6 @@
 // Compile with the same frameworks as native/recording.m, then pass an output directory.
 #import "../src-tauri/native/recording.m"
 
-@interface TestDisplay : NSObject
-@property(nonatomic) NSInteger width;
-@property(nonatomic) NSInteger height;
-@end
-@implementation TestDisplay
-@end
-
 static BOOL hasLiveFragments(NSURL *directory) {
     NSString *playlist = [NSString stringWithContentsOfURL:[directory URLByAppendingPathComponent:@"index.m3u8"]
                                                    encoding:NSUTF8StringEncoding error:nil];
@@ -32,10 +25,8 @@ int main(int argc, const char **argv) {
         SeeRecording *recording = [[SeeRecording alloc]
             initWithMoviePath:[root stringByAppendingPathComponent:@"clip.mov"]
                  segmentPath:[root stringByAppendingPathComponent:@"clip.segments"]];
-        TestDisplay *display = [TestDisplay new];
-        display.width = 1280; display.height = 720;
         NSError *error = nil;
-        if (![recording prepareFiles:&error] || ![recording prepareWriterForDisplay:(SCDisplay *)display error:&error]) {
+        if (![recording prepareFiles:&error] || ![recording prepareWriterWidth:1280 height:720 error:&error]) {
             fprintf(stderr, "%s\n", error.localizedDescription.UTF8String);
             return 3;
         }

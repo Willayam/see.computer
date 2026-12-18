@@ -368,3 +368,87 @@ fn durations_round_while_positions_floor() {
     assert_eq!(position_timestamp(65_999), "1:05");
     assert_eq!(position_timestamp(3_725_000), "1:02:05");
 }
+
+/// Packages one clip whose recorder noted `shown` in `displays.json`, and
+/// returns `take.md` and `transcript.json`.
+fn package_with_displays(name: &str, shown: &str) -> (String, serde_json::Value) {
+    let root = std::env::temp_dir().join(format!("see-computer-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("take");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mov = root.join("live.mov");
+    std::fs::write(&mov, b"movie").unwrap();
+    let segments = crate::recorder::segment_dir(&mov);
+    std::fs::create_dir_all(&segments).unwrap();
+    std::fs::write(
+        segments.join("displays.json"),
+        format!(
+            r#"{{"displays": [
+                {{"id": 2, "name": "Studio Display", "main": true}},
+                {{"id": 1, "name": "Built-in Retina Display", "main": false}}
+            ], "shown": {shown}}}"#
+        ),
+    )
+    .unwrap();
+    let transcription = Transcription {
+        audio: None,
+        text: Text::parse("Rotate this. Now look at this."),
+        segments: vec![
+            segment(0, 4_000, "Rotate this."),
+            segment(5_000, 9_000, "Now look at this."),
+        ],
+    };
+    let captures = [SessionCapture::Clip(SessionClip {
+        start_ms: 0,
+        end_ms: 9_000,
+        recording_start_ms: 250,
+        path: mov,
+    })];
+    package_session_with(&dir, 9_000, &transcription, &captures, |_, _, _, _| false).unwrap();
+    let markdown = std::fs::read_to_string(dir.join("take.md")).unwrap();
+    let json =
+        serde_json::from_slice(&std::fs::read(dir.join("transcript.json")).unwrap()).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    (markdown, json)
+}
+
+#[test]
+fn take_names_the_display_it_shows_and_the_one_it_leaves_out() {
+    let (markdown, json) =
+        package_with_displays("one-display-take", r#"[{"atMs": 0, "display": 1}]"#);
+
+    assert!(
+        markdown.contains(
+            "It shows Built-in Retina Display, the display the pointer was on. \
+             Studio Display was also connected and is not in this clip."
+        ),
+        "{markdown}"
+    );
+    let displays = &json["captures"][0]["displays"];
+    assert_eq!(displays["shown"][0]["display"], "Built-in Retina Display");
+    assert_eq!(displays["connected"][0]["name"], "Studio Display");
+    assert_eq!(displays["connected"][0]["inClip"], false);
+}
+
+#[test]
+fn take_marks_where_the_pointer_moved_to_another_display() {
+    let (markdown, json) = package_with_displays(
+        "moving-display-take",
+        r#"[{"atMs": 0, "display": 1}, {"atMs": 5500, "display": 2}]"#,
+    );
+
+    assert!(
+        markdown.contains("starting on Built-in Retina Display"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("not in this clip"), "{markdown}");
+    let sentence = markdown.find("Now look at this.").unwrap();
+    let moved = markdown
+        .find("*0:05: the pointer moved to Studio Display, so the clip shows Studio Display from here.*")
+        .expect("the move is marked");
+    assert!(
+        moved > sentence,
+        "the move sits with the sentence said during it:\n{markdown}"
+    );
+    assert_eq!(json["captures"][0]["displays"]["shown"][1]["atMs"], 5_750);
+}
