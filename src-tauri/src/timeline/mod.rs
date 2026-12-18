@@ -188,10 +188,16 @@ impl Timeline {
         Some(format!(
             "\n## Before and after\n\nThe Mac this was captured on also keeps a private timeline of \
              its screens and sound. To see what happened around this take, run this on that Mac:\n\n\
-             ```sh\n{} --from \"{}\" --to \"{}\"\n```\n",
-            command(),
+             ```sh\n{command} --from \"{}\" --to \"{}\"\n```\n\n\
+             The timeline has every display, including any the clip leaves out. The take began at \
+             {}, so a sentence at 0:41 was said 41 seconds later. To see every display at one \
+             moment, put that time in this command:\n\n\
+             ```sh\n{command} frame \"{}\"\n```\n",
             time(from - margin),
-            time(to + margin)
+            time(to + margin),
+            time(from),
+            time(from),
+            command = command(),
         ))
     }
 

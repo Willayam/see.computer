@@ -337,13 +337,21 @@ fn package_session_with(
                 std::fs::create_dir_all(&frames_dir)?;
                 let nested_mov = clip_dir.join("clip.mov");
                 let video = path_from(dir, &nested_mov);
-                artifacts.push(Artifact::clip(
+                let readable_start = clip.recording_start_ms.max(clip.start_ms);
+                let displays = DisplayLog::read(&crate::recorder::segment_dir(&clip.path));
+                let mut clip_artifact = Artifact::clip(
                     clip.start_ms,
                     clip.end_ms.saturating_sub(clip.start_ms),
                     video.clone(),
-                ));
+                );
+                if let Some(displays) = &displays {
+                    clip_artifact.markdown.push_str(&displays.summary());
+                }
+                artifacts.push(clip_artifact);
+                if let Some(displays) = &displays {
+                    artifacts.extend(displays.moves(readable_start));
+                }
 
-                let readable_start = clip.recording_start_ms.max(clip.start_ms);
                 let readable_duration = clip.end_ms.saturating_sub(readable_start);
                 let local_segments = transcription
                     .segments
@@ -382,6 +390,9 @@ fn package_session_with(
                     "video": video,
                     "frames": frames,
                 });
+                if let Some(displays) = &displays {
+                    capture["displays"] = displays.json(readable_start);
+                }
                 let playlist = crate::recorder::segment_dir(&clip.path).join("index.m3u8");
                 if playlist.is_file() {
                     capture["playlist"] = path_from(dir, &playlist).into();
@@ -392,6 +403,7 @@ fn package_session_with(
         }
     }
 
+    // Stable, so a clip stays ahead of a display move at the same instant.
     artifacts.sort_by_key(|artifact| artifact.at_ms);
     json_captures.sort_by_key(|capture| {
         capture
@@ -490,6 +502,137 @@ impl Artifact {
                 duration_timestamp(duration_ms)
             ),
         }
+    }
+}
+
+/// What the recorder wrote to `displays.json` beside a clip's segments: every
+/// display the Mac had, and which one the movie showed from when.
+#[derive(serde::Deserialize)]
+struct DisplayLog {
+    displays: Vec<DisplayEntry>,
+    shown: Vec<Shown>,
+}
+
+#[derive(serde::Deserialize)]
+struct DisplayEntry {
+    id: u32,
+    name: String,
+    main: bool,
+}
+
+/// From `at_ms` into the movie, it shows `display`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Shown {
+    at_ms: u64,
+    display: u32,
+}
+
+impl DisplayLog {
+    fn read(segments: &Path) -> Option<DisplayLog> {
+        let text = std::fs::read(segments.join("displays.json")).ok()?;
+        let log: DisplayLog = serde_json::from_slice(&text).ok()?;
+        (!log.shown.is_empty()).then_some(log)
+    }
+
+    fn name(&self, id: u32) -> &str {
+        self.displays
+            .iter()
+            .find(|display| display.id == id)
+            .map(|display| display.name.as_str())
+            .unwrap_or("an unlisted display")
+    }
+
+    fn was_shown(&self, id: u32) -> bool {
+        self.shown.iter().any(|shown| shown.display == id)
+    }
+
+    /// Follows the clip's link in `take.md`.
+    fn summary(&self) -> String {
+        let first = self.name(self.shown[0].display);
+        let mut text = if self.shown.len() > 1 {
+            format!(
+                " It follows the pointer from one display to another, starting on {first}. \
+                 Each move is marked where it happened."
+            )
+        } else if self.displays.len() > 1 {
+            format!(" It shows {first}, the display the pointer was on.")
+        } else {
+            format!(" It shows {first}.")
+        };
+        let left_out = self
+            .displays
+            .iter()
+            .filter(|display| !self.was_shown(display.id))
+            .map(|display| display.name.as_str())
+            .collect::<Vec<_>>();
+        if !left_out.is_empty() {
+            let (was, is) = if left_out.len() == 1 {
+                ("was", "is")
+            } else {
+                ("were", "are")
+            };
+            let _ = write!(
+                text,
+                " {} {was} also connected and {is} not in this clip.",
+                join_names(&left_out)
+            );
+        }
+        text
+    }
+
+    /// One marker for each move after the first display, in take time.
+    fn moves(&self, movie_start_ms: u64) -> Vec<Artifact> {
+        self.shown
+            .iter()
+            .skip(1)
+            .map(|shown| {
+                let at_ms = movie_start_ms.saturating_add(shown.at_ms);
+                let name = self.name(shown.display);
+                Artifact {
+                    at_ms,
+                    markdown: format!(
+                        "*{}: the pointer moved to {name}, so the clip shows {name} from here.*",
+                        position_timestamp(at_ms)
+                    ),
+                }
+            })
+            .collect()
+    }
+
+    fn json(&self, movie_start_ms: u64) -> serde_json::Value {
+        let displays = self
+            .displays
+            .iter()
+            .map(|display| {
+                serde_json::json!({
+                    "name": display.name,
+                    "main": display.main,
+                    "inClip": self.was_shown(display.id),
+                })
+            })
+            .collect::<Vec<_>>();
+        let shown = self
+            .shown
+            .iter()
+            .map(|shown| {
+                let at_ms = movie_start_ms.saturating_add(shown.at_ms);
+                serde_json::json!({
+                    "atMs": at_ms,
+                    "timestamp": position_timestamp(at_ms),
+                    "display": self.name(shown.display),
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({ "connected": displays, "shown": shown })
+    }
+}
+
+fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
