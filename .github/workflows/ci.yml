@@ -35,7 +35,7 @@ jobs:
             -mmacosx-version-min=14.0 scripts/test-recorder.m \
             -framework AVFoundation -framework CoreGraphics -framework CoreMedia \
             -framework CoreVideo -framework Foundation -framework ScreenCaptureKit \
-            -framework UniformTypeIdentifiers -framework VideoToolbox -framework AudioToolbox \
+            -framework UniformTypeIdentifiers -framework VideoToolbox -framework AudioToolbox -framework AppKit \
             -o .audit/native-media-test/test-recorder
           mkdir -p .audit/native-media-test/{finish,cancel,fail}
           .audit/native-media-test/test-recorder .audit/native-media-test/finish
