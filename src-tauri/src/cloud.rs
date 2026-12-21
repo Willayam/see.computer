@@ -143,7 +143,8 @@ impl Cloud {
         // Read during the hold, so no file access sits between the reply and the paste.
         let lexicon = Lexicon::load(self.vocabulary.clone());
         let outcome = match converse(&mut socket, started, rx, status) {
-            Ok(raw) => Text::parse(lexicon.rewrite(&raw))
+            Ok(raw) => Text::parse(crate::text::tidy(&raw, &lexicon))
+                .map(Text::for_dictation)
                 .map_or(Outcome::Missed(Miss::Empty), Outcome::Text),
             Err(miss) => Outcome::Missed(miss),
         };
@@ -174,7 +175,7 @@ impl Cloud {
             tcp.set_nodelay(true).ok()?;
             tcp.set_nonblocking(true).ok()?;
             let mut handshake = tungstenite::client_tls(request, tcp);
-            let mut socket = loop {
+            let socket = loop {
                 match handshake {
                     Ok((socket, _)) => break socket,
                     Err(HandshakeError::Interrupted(handshake_state))
@@ -186,17 +187,21 @@ impl Cloud {
                     Err(_) => return None,
                 }
             };
-            let tcp = match socket.get_mut() {
-                MaybeTlsStream::Plain(tcp) => tcp,
-                MaybeTlsStream::Rustls(tls) => &mut tls.sock,
-                _ => return None,
-            };
+            let tcp = transport(&socket)?;
             tcp.set_read_timeout(Some(POLL)).ok()?;
             tcp.set_write_timeout(Some(WRITE)).ok()?;
             tcp.set_nonblocking(false).ok()?;
             return Some(socket);
         }
         None
+    }
+}
+
+fn transport(socket: &Socket) -> Option<&TcpStream> {
+    match socket.get_ref() {
+        MaybeTlsStream::Plain(tcp) => Some(tcp),
+        MaybeTlsStream::Rustls(tls) => Some(&tls.sock),
+        _ => None,
     }
 }
 
@@ -360,6 +365,7 @@ impl Outcome {
     }
 }
 
+#[derive(Debug)]
 pub enum Miss {
     Off,
     NoKey,
@@ -429,7 +435,11 @@ fn converse(
 ) -> Result<String, Miss> {
     let mut ready = false;
     let mut forced = None;
+    let mut idle = false;
+    let mut finish: Option<(Audio16k, Instant)> = None;
     let mut turns = BTreeMap::new();
+    let mut ended_before_force = None;
+    let mut complete = false;
     let mut samples = Vec::new();
     loop {
         if lock(status).cancelled {
@@ -442,30 +452,50 @@ fn converse(
             if Instant::now() >= deadline {
                 return Err(Miss::Timeout);
             }
+        } else if let Some((_, released)) = &finish {
+            if released.elapsed() >= REPLY {
+                return Err(Miss::Timeout);
+            }
         } else if ready {
-            match rx.try_recv() {
+            // While the key is held, wait on the channel the release wakes.
+            // Keep draining queued server frames without an intervening wait.
+            let wait = if idle { POLL } else { Duration::ZERO };
+            match rx.recv_timeout(wait) {
                 Ok(Command::Audio(audio)) => {
                     if send_audio(socket, &mut samples, &audio, false).is_err() {
                         return Err(Miss::Closed);
                     }
                     lock(status).pending -= 1;
+                    idle = false;
                     continue;
                 }
                 Ok(Command::Finish(tail, finished)) => {
-                    if send_audio(socket, &mut samples, &tail, true).is_err()
-                        || socket
-                            .send(Message::Text(r#"{"type":"ForceEndpoint"}"#.into()))
-                            .is_err()
-                    {
-                        return Err(Miss::Closed);
-                    }
-                    forced = Some((finished, Instant::now() + REPLY));
+                    // Drain any already queued final turns before we ask for
+                    // the last one. They must not end a long take early.
+                    finish = Some((tail, finished));
                 }
-                Err(mpsc::TryRecvError::Disconnected) => return Err(Miss::Closed),
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Miss::Closed),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
-        let message = match socket.read() {
+        // Block only while waiting for Begin or a missing final. Drain
+        // frames already in the same packet as a final without a timer.
+        let drain = ready && (forced.is_none() || complete);
+        if drain {
+            transport(socket)
+                .ok_or(Miss::Closed)?
+                .set_nonblocking(true)
+                .map_err(|_| Miss::Closed)?;
+        }
+        let incoming = socket.read();
+        if drain {
+            transport(socket)
+                .ok_or(Miss::Closed)?
+                .set_nonblocking(false)
+                .map_err(|_| Miss::Closed)?;
+        }
+        idle = false;
+        let message = match incoming {
             Ok(Message::Text(text)) => serde_json::from_str::<Event>(&text).ok(),
             Ok(Message::Close(_)) => break,
             Ok(_) => continue,
@@ -475,6 +505,17 @@ fn converse(
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
+                if complete {
+                    break;
+                }
+                if let Some((tail, finished)) = finish.take() {
+                    send_audio(socket, &mut samples, &tail, true).map_err(|_| Miss::Closed)?;
+                    socket
+                        .send(Message::Text(r#"{"type":"ForceEndpoint"}"#.into()))
+                        .map_err(|_| Miss::Closed)?;
+                    forced = Some((finished, Instant::now() + REPLY));
+                }
+                idle = true;
                 continue;
             }
             Err(_) => break,
@@ -492,25 +533,38 @@ fn converse(
             }
             Some(Event::Turn {
                 turn_order,
-                end_of_turn: true,
-                turn_is_formatted: true,
+                end_of_turn,
+                turn_is_formatted,
                 transcript,
             }) => {
-                turns.insert(turn_order, transcript);
-                if let Some((finished, _)) = forced {
-                    lock(status).reply_ms = Some(ms(finished.elapsed()));
-                    let joined = turns
-                        .values()
-                        .map(|text| text.trim())
-                        .filter(|text| !text.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    return Ok(joined);
+                // An ended turn may still be waiting for formatting when
+                // we release. ForceEndpoint gets a final of its own, even
+                // if there are no more words. Wait for that turn too.
+                if end_of_turn && forced.is_none() {
+                    ended_before_force = ended_before_force.max(Some(turn_order));
                 }
+                if end_of_turn && turn_is_formatted {
+                    turns.insert(turn_order, Some(transcript));
+                } else {
+                    turns.entry(turn_order).or_insert(None);
+                }
+                complete = forced.is_some()
+                    && turns.keys().next_back().copied() > ended_before_force
+                    && turns.values().all(Option::is_some);
             }
             Some(Event::Termination | Event::Error) => break,
             _ => {}
         }
+    }
+    if let Some((finished, _)) = forced.filter(|_| complete) {
+        lock(status).reply_ms = Some(ms(finished.elapsed()));
+        return Ok(turns
+            .values()
+            .flatten()
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "));
     }
     Err(if ready { Miss::Closed } else { Miss::Connect })
 }

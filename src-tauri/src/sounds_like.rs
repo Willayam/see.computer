@@ -1,7 +1,7 @@
 fn near_miss<'a>(word: &str, names: &[&'a str], words: &crate::learn::Words) -> Option<&'a str> {
     let mut chars = word.chars();
     let capitalized = chars.next().is_some_and(char::is_uppercase) && chars.all(char::is_lowercase);
-    if !capitalized || word.chars().count() < 5 || words.knows_quickly(word) {
+    if !capitalized || word.chars().count() < 5 {
         return None;
     }
     let lower = word.to_lowercase();
@@ -11,7 +11,8 @@ fn near_miss<'a>(word: &str, names: &[&'a str], words: &crate::learn::Words) -> 
         name != lower && name.starts_with(&prefix) && one_letter(&lower, &name)
     });
     match (found.next(), found.next()) {
-        (Some(name), None) => Some(name),
+        // Consult the system dictionary only if the result can change.
+        (Some(name), None) if !words.knows_quickly(word) => Some(name),
         _ => None,
     }
 }
@@ -58,10 +59,15 @@ fn spelling(text: &str) -> String {
 
 fn protected_prefix(text: &str, name: &str) -> Option<usize> {
     let prefix = text.get(..name.len())?;
-    (!prefix.is_empty()
-        && prefix.to_lowercase() == name.to_lowercase()
-        && !text[name.len()..].starts_with(char::is_alphanumeric))
-    .then_some(name.len())
+    if prefix.is_empty() || text[name.len()..].starts_with(char::is_alphanumeric) {
+        return None;
+    }
+    let matches = if prefix.is_ascii() && name.is_ascii() {
+        prefix.eq_ignore_ascii_case(name)
+    } else {
+        prefix.to_lowercase() == name.to_lowercase()
+    };
+    matches.then_some(name.len())
 }
 
 pub fn rewrite(

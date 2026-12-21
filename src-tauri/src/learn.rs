@@ -1209,6 +1209,63 @@ fn may_replace(heard: &str, words: &Words) -> bool {
     }
 }
 
+/// A single correction can teach a name without authorizing a global
+/// replacement. Keep the original spelling for matching when that same name
+/// is also on screen. Only look at takes that actually taught the name.
+pub fn heard_forms(events: &[Event], words: &Words) -> Vec<crate::boost::Rule> {
+    let mut before = HashMap::new();
+    let mut after = HashMap::new();
+    let mut learned = Vec::new();
+    for e in events {
+        match e {
+            Event::Dictated { id, text, .. } => {
+                before.insert(id, text);
+            }
+            Event::Corrected { id, text, .. } => {
+                after.insert(id, text);
+            }
+            Event::Learned {
+                term,
+                heard: None,
+                from,
+                ..
+            } => learned.push((term, from)),
+            _ => {}
+        }
+    }
+    let mut forms = Vec::new();
+    for (term, from) in learned {
+        if !term.chars().any(char::is_uppercase) || forgotten(events, term, None) {
+            continue;
+        }
+        for id in from {
+            let (Some(raw), Some(fixed)) = (before.get(id), after.get(id)) else {
+                continue;
+            };
+            for swap in swaps(raw, fixed) {
+                if &swap.wrote == term
+                    // Initials and short codes can refer to two different
+                    // organizations even when one is open on screen.
+                    && swap.heard.chars().filter(|c| c.is_alphabetic()).count() >= 4
+                    && swap.heard.chars().any(char::is_uppercase)
+                    && swap.heard.chars().any(char::is_lowercase)
+                    && !swap.heard.chars().any(char::is_numeric)
+                    && !crate::vocabulary::same(&swap.heard, term)
+                    && !forgotten(events, term, Some(&swap.heard))
+                    && sounds_like(&swap.heard, term)
+                    && may_replace(&swap.heard.to_lowercase(), words)
+                {
+                    forms.push(crate::boost::Rule {
+                        heard: swap.heard,
+                        term: term.clone(),
+                    });
+                }
+            }
+        }
+    }
+    forms
+}
+
 pub fn promotions(
     events: &[Event],
     known: &[crate::vocabulary::Entry],
@@ -1759,6 +1816,47 @@ mod tests {
             heard: None,
             term: term.into(),
             weight: 1.0,
+        }
+    }
+
+    #[test]
+    fn only_taught_and_still_valid_names_have_a_heard_form() {
+        let words = Words::from_list(&["mark", "will"]);
+        let taught = |heard: &str, name: &str| {
+            let mut events = fix("1", heard, name, Source::ReadBack);
+            assert!(heard_forms(&events, &words).is_empty());
+            events.push(Event::Learned {
+                at: String::new(),
+                term: name.into(),
+                heard: None,
+                from: vec![Id::test("1")],
+            });
+            events
+        };
+        let mut events = taught("Zentrixx", "Zentrix");
+        let forms = heard_forms(&events, &words);
+        assert_eq!(forms.len(), 1);
+        assert_eq!(forms[0].heard, "Zentrixx");
+        assert_eq!(forms[0].term, "Zentrix");
+        events.push(Event::Forgotten {
+            at: String::new(),
+            term: "Zentrix".into(),
+            heard: Some("zentrixx".into()),
+        });
+        assert!(heard_forms(&events, &words).is_empty());
+        for (heard, name) in [
+            ("ordinary", "Ordinary"),
+            ("CAB", "CBA"),
+            ("Mark", "Marc"),
+            ("Will", "Wil"),
+            ("Zentrixx5", "Zentrix"),
+            ("ZENTRIX", "Zentrix"),
+            ("Saturday", "Zentrix"),
+        ] {
+            assert!(
+                heard_forms(&taught(heard, name), &words).is_empty(),
+                "{heard}"
+            );
         }
     }
 

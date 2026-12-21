@@ -80,6 +80,7 @@ enum Command {
     Dictated(Event, crate::mic::Audio16k),
     Event(Event),
     Screen(Id, String),
+    HeardForms(mpsc::Sender<Vec<crate::boost::Rule>>),
     #[cfg(test)]
     Flush(mpsc::Sender<()>),
     Edit(crate::vocabulary::Edit, mpsc::Sender<Result<(), String>>),
@@ -132,8 +133,26 @@ impl Ledger {
             let _ = write_corpus(&root, &corrected);
             prune(&root, keep_audio, 50, &corrected.keys().cloned().collect());
             let _ = compact(&root, &mut events, 500, 50);
+            let mut forms = None;
             while let Ok(command) = rx.recv() {
+                if matches!(
+                    &command,
+                    Command::Event(
+                        Event::Corrected { .. } | Event::Learned { .. } | Event::Forgotten { .. }
+                    ) | Command::Fixed(_)
+                        | Command::Edit(..)
+                ) {
+                    forms = None;
+                }
                 match command {
+                    Command::HeardForms(reply) => {
+                        if !history_enabled.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let forms =
+                            forms.get_or_insert_with(|| crate::learn::heard_forms(&events, words));
+                        let _ = reply.send(forms.clone());
+                    }
                     Command::Dictated(mut event, audio) => {
                         if let Event::Dictated {
                             id, audio: path, ..
@@ -282,6 +301,15 @@ impl Ledger {
             ));
         }
         outcome
+    }
+
+    /// Requested at key down. The screen worker only takes a ready answer.
+    pub fn heard_forms(&self) -> mpsc::Receiver<Vec<crate::boost::Rule>> {
+        let (tx, rx) = mpsc::channel();
+        if self.enabled() {
+            let _ = self.tx.send(Command::HeardForms(tx));
+        }
+        rx
     }
 
     pub fn mint(&self) -> Id {
@@ -973,6 +1001,34 @@ mod tests {
             } => root.join(path).exists(),
             _ => true,
         }));
+    }
+
+    #[test]
+    fn on_screen_forms_follow_dictionary_edits_and_history_setting() {
+        let (ledger, root) = fixture(500);
+        let read = || {
+            ledger
+                .heard_forms()
+                .recv_timeout(std::time::Duration::from_secs(3))
+        };
+        assert!(read().unwrap().is_empty());
+        let id = ledger.mint();
+        ledger.dictated(&id, "Use Zentrixx.", crate::mic::Audio16k::silence(0.01));
+        ledger.corrected(&id, "Use Zentrix.", Source::ReadBack);
+        assert_eq!(read().unwrap()[0].heard, "Zentrixx");
+        ledger.enabled.store(false, Ordering::Relaxed);
+        assert!(matches!(read(), Err(mpsc::RecvTimeoutError::Disconnected)));
+        ledger.enabled.store(true, Ordering::Relaxed);
+        ledger
+            .edit(crate::vocabulary::Edit::Delete {
+                term: "Zentrix".into(),
+                heard: None,
+            })
+            .recv()
+            .unwrap()
+            .unwrap();
+        assert!(read().unwrap().is_empty());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

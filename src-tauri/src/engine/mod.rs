@@ -121,6 +121,7 @@ impl Utterance {
             }
         })();
         let result = result.map(|mut transcription| {
+            transcription.text = transcription.text.map(Text::for_dictation);
             transcription.audio = Some(Audio16k::from_samples(std::mem::take(&mut self.whole)));
             transcription
         });
@@ -252,7 +253,23 @@ impl Progress {
 }
 
 pub fn load(files: ModelFiles) -> Result<Box<dyn Engine>, EngineError> {
+    load_with(files, crate::text::tidy)
+}
+
+/// Meetings and timeline captions retain the original transcription rules.
+pub fn load_recording(files: ModelFiles) -> Result<Box<dyn Engine>, EngineError> {
+    load_with(files, |raw, lexicon| {
+        let words = crate::filler::captions(raw);
+        lexicon.rewrite(&crate::numbers::captions(&words))
+    })
+}
+
+fn load_with(
+    files: ModelFiles,
+    tidy: fn(&str, &crate::boost::Lexicon) -> String,
+) -> Result<Box<dyn Engine>, EngineError> {
     let mut engine = parakeet::Parakeet::load(&files, crate::boost::Lexicon::default_path())?;
+    engine.tidy = tidy;
     engine.transcribe(&Audio16k::silence(1.0))?;
     Ok(Box::new(engine))
 }

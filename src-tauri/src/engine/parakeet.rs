@@ -30,6 +30,7 @@ pub struct Parakeet {
     /// rebuilt when the user edits their vocabulary file.
     pieces: Option<Pieces>,
     lexicon: Lexicon,
+    pub(super) tidy: fn(&str, &Lexicon) -> String,
     boost: Option<Boost>,
     context: Vec<crate::context::Term>,
     names: Vec<super::rescore::Name>,
@@ -112,7 +113,7 @@ impl Parakeet {
             .map(|term| term.text.as_str())
             .collect();
         crate::context::near_misses(
-            &self.lexicon.rewrite(&tidy(raw)),
+            &(self.tidy)(raw, &self.lexicon),
             &self.rewrite_terms,
             &saved,
             crate::learn::Words::shared(),
@@ -168,6 +169,7 @@ fn open(dir: &Path) -> Result<Parakeet, parakeet_rs::Error> {
         model,
         pieces: Pieces::load(&dir.join(VOCAB)),
         lexicon: Lexicon::load(PathBuf::new()),
+        tidy: crate::text::tidy,
         boost: None,
         context: Vec::new(),
         names: Vec::new(),
@@ -224,11 +226,6 @@ struct Unbiased;
 impl TokenBias for Unbiased {
     fn bias(&mut self, _: &mut [f32]) {}
     fn emitted(&mut self, _: usize) {}
-}
-
-/// The two passes every transcript goes through before anyone sees it.
-fn tidy(raw: &str) -> String {
-    crate::numbers::normalise(&crate::filler::strip(raw))
 }
 
 impl Engine for Parakeet {
@@ -319,6 +316,7 @@ impl Engine for Parakeet {
             || result.text.clone(),
             |p| merge(&p.text, &result.text, &active_terms),
         );
+        let finished = self.finish(&text);
         Ok(Transcription {
             audio: None,
             segments: result
@@ -331,7 +329,13 @@ impl Engine for Parakeet {
                         || token.text.clone(),
                         |p| merge(&p.tokens[index].text, &token.text, &active_terms),
                     );
-                    let text = self.finish(&raw);
+                    // Most short dictations are one segment. Do not ask the
+                    // spellchecker the same question twice.
+                    let text = if raw == text {
+                        finished.clone()
+                    } else {
+                        self.finish(&raw)
+                    };
                     (!text.is_empty()).then(|| Segment {
                         start_ms: (source.start.max(0.0) * 1000.0).round() as u64,
                         end_ms: (source.end.max(0.0) * 1000.0).round() as u64,
@@ -339,7 +343,7 @@ impl Engine for Parakeet {
                     })
                 })
                 .collect(),
-            text: Text::parse(self.finish(&text)),
+            text: Text::parse(finished),
         })
     }
 }
