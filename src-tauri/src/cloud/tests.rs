@@ -122,6 +122,46 @@ fn ready_stream_sends_pcm_tail_and_force_in_order() {
 }
 
 #[test]
+fn cloud_tidies_speech_before_applying_vocabulary() {
+    let (mut cloud, worker) = server(|mut socket| {
+        send(&mut socket, serde_json::json!({"type": "Begin"}));
+        expect(&mut socket, "ForceEndpoint");
+        send_turn(
+            &mut socket,
+            0,
+            "Um, give zul uh vek ahh twenty percent.",
+            true,
+        );
+        terminated(&mut socket);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    cloud.vocabulary = dir.path().join("vocabulary.md");
+    std::fs::write(&cloud.vocabulary, "- zul vek -> Zylvok\n").unwrap();
+    let (stream, rx) = begin(&cloud);
+    ready(&stream);
+    stream.finish(&Audio16k::silence(0.0));
+    assert!(
+        matches!(report(rx).outcome, Outcome::Text(text) if text.as_str() == "Give Zylvok 20%.")
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn hesitation_alone_does_not_win_the_race() {
+    let (cloud, worker) = server(|mut socket| {
+        send(&mut socket, serde_json::json!({"type": "Begin"}));
+        expect(&mut socket, "ForceEndpoint");
+        send_turn(&mut socket, 0, "Um, uh. Ah.", true);
+        terminated(&mut socket);
+    });
+    let (stream, rx) = begin(&cloud);
+    ready(&stream);
+    stream.finish(&Audio16k::silence(0.0));
+    assert!(matches!(report(rx).outcome, Outcome::Missed(Miss::Empty)));
+    worker.join().unwrap();
+}
+
+#[test]
 fn final_turns_join_by_order_through_the_first_forced_final() {
     let (sent, turns) = mpsc::channel();
     let (cloud, worker) = server(move |mut socket| {
@@ -139,6 +179,121 @@ fn final_turns_join_by_order_through_the_first_forced_final() {
     turns.recv_timeout(Duration::from_secs(5)).unwrap();
     stream.finish(&Audio16k::silence(0.0));
     assert!(matches!(report(rx).outcome, Outcome::Text(text) if text.as_str() == "zevran vornel"));
+    worker.join().unwrap();
+}
+
+fn server_frames(events: &[serde_json::Value]) -> Vec<u8> {
+    use tungstenite::protocol::frame::{
+        coding::{Data, OpCode},
+        Frame,
+    };
+    let mut bytes = Vec::new();
+    for event in events {
+        Frame::message(event.to_string(), OpCode::Data(Data::Text), true)
+            .format(&mut bytes)
+            .unwrap();
+    }
+    bytes
+}
+
+#[test]
+fn a_turn_waiting_at_key_up_is_not_mistaken_for_the_last_turn() {
+    use tungstenite::protocol::Role;
+    let (cloud, worker) = server(|mut socket| {
+        expect(&mut socket, "ForceEndpoint");
+        send_turn(&mut socket, 1, "the project.", true);
+        assert!(matches!(socket.read(), Ok(Message::Close(_))));
+    });
+    let now = Instant::now();
+    let status = Mutex::new(Status::default());
+    let socket = cloud.connect("synthetic", now + STARTUP, &status).unwrap();
+    // Queue the final in the client's buffer, not merely the server's
+    // send buffer. Release and the earlier final are now both ready.
+    let frames = server_frames(&[
+        serde_json::json!({"type":"Begin"}),
+        serde_json::json!({"type":"Turn", "turn_order":0, "end_of_turn":true,
+            "turn_is_formatted":true, "transcript":"Open"}),
+    ]);
+    let mut socket =
+        WebSocket::from_partially_read(socket.into_inner(), frames, Role::Client, None);
+    let (tx, rx) = mpsc::channel();
+    tx.send(Command::Finish(Audio16k::silence(0.0), now))
+        .unwrap();
+    assert_eq!(
+        converse(&mut socket, now, &rx, &status).unwrap(),
+        "Open the project."
+    );
+    socket.close(None).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn reads_finals_that_arrive_together_after_release() {
+    use std::io::Write;
+    let (cloud, worker) = server(|mut socket| {
+        send(&mut socket, serde_json::json!({"type":"Begin"}));
+        expect(&mut socket, "ForceEndpoint");
+        let frames = server_frames(&[
+            serde_json::json!({"type":"Turn", "turn_order":0, "end_of_turn":true,
+                "turn_is_formatted":true, "transcript":"Um, open the"}),
+            serde_json::json!({"type":"Turn", "turn_order":1, "end_of_turn":true,
+                "turn_is_formatted":true, "transcript":"the project."}),
+        ]);
+        socket.get_mut().write_all(&frames).unwrap();
+        terminated(&mut socket);
+    });
+    let (stream, rx) = begin(&cloud);
+    ready(&stream);
+    stream.finish(&Audio16k::silence(0.0));
+    assert!(
+        matches!(report(rx).outcome, Outcome::Text(text) if text.as_str() == "Open the project.")
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn waits_for_the_announced_last_turn_when_a_previous_final_is_late() {
+    let (cloud, worker) = server(|mut socket| {
+        send(&mut socket, serde_json::json!({"type":"Begin"}));
+        send(
+            &mut socket,
+            serde_json::json!({
+                "type": "Turn", "turn_order": 1, "end_of_turn": false,
+                "turn_is_formatted": true, "transcript": "part"
+            }),
+        );
+        expect(&mut socket, "ForceEndpoint");
+        send_turn(&mut socket, 0, "Um, open", true);
+        send_turn(&mut socket, 1, "the file.", true);
+        terminated(&mut socket);
+    });
+    let (stream, rx) = begin(&cloud);
+    ready(&stream);
+    stream.finish(&Audio16k::silence(0.0));
+    assert!(matches!(report(rx).outcome, Outcome::Text(text) if text.as_str() == "Open the file."));
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_late_formatting_update_does_not_swallow_the_next_turn() {
+    let (sent, ended) = mpsc::channel();
+    let (cloud, worker) = server(move |mut socket| {
+        send(&mut socket, serde_json::json!({"type":"Begin"}));
+        send_turn(&mut socket, 0, "first", false);
+        // The pong confirms the client has read the turn before key-up.
+        socket.send(Message::Ping(vec![1].into())).unwrap();
+        assert!(matches!(socket.read().unwrap(), Message::Pong(_)));
+        sent.send(()).unwrap();
+        expect(&mut socket, "ForceEndpoint");
+        send_turn(&mut socket, 0, "First.", true);
+        send_turn(&mut socket, 1, "Um, and the rest.", true);
+        terminated(&mut socket);
+    });
+    let (stream, rx) = begin(&cloud);
+    ended.recv_timeout(Duration::from_secs(5)).unwrap();
+    stream.finish(&Audio16k::silence(0.0));
+    assert!(matches!(report(rx).outcome,
+        Outcome::Text(text) if text.as_str() == "First. And the rest."));
     worker.join().unwrap();
 }
 

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::clip;
 use crate::cloud::{self, CLOUD_BUDGET};
+use crate::context::Screen;
 use crate::engine::{self, EngineError, JobId, Progress};
 use crate::mic::{self, Mic};
 use crate::paste;
@@ -25,8 +26,6 @@ pub enum EngineStatus {
     Ready,
     Broken,
 }
-
-type Screen = Sender<crate::ledger::Id>;
 
 struct LateJob {
     job: JobId,
@@ -358,7 +357,26 @@ impl Controller {
             if let Some(deadline) = self.deadline() {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if !remaining.is_zero() {
-                    return self.rx.recv_timeout(remaining);
+                    // On macOS a single long timed wait can overshoot by
+                    // 10 ms. When the local words are ready, wake at most
+                    // twice more near the cutoff. A cloud reply can still
+                    // wake every wait, and only the original deadline wins.
+                    let wait = if matches!(
+                        self.session,
+                        Session::Transcribing {
+                            race: Race::Holding(_),
+                            ..
+                        }
+                    ) {
+                        [12, 4]
+                            .into_iter()
+                            .map(Duration::from_millis)
+                            .find(|&guard| guard < remaining)
+                            .map_or(remaining, |guard| remaining - guard)
+                    } else {
+                        remaining
+                    };
+                    return self.rx.recv_timeout(wait);
                 }
                 self.tx
                     .send(Msg::Deadline(deadline))
@@ -1338,12 +1356,16 @@ impl Controller {
                 audio,
                 ..
             }) if !stray_letter(text.as_str()) => {
+                let text = match &screen {
+                    Some(screen) => screen.spell(text),
+                    None => text,
+                };
                 let spoken = audio.as_ref().map(crate::mic::Audio16k::duration);
                 let id = self.ledger.mint();
                 if let Some(audio) = audio {
                     self.ledger.dictated(&id, text.as_str(), audio);
                     if let Some(screen) = screen {
-                        let _ = screen.send(id);
+                        screen.save(id);
                     }
                 }
                 self.history
@@ -1568,11 +1590,12 @@ impl Controller {
         since: Instant,
         engine: &str,
     ) -> Session {
+        let text = screen.spell(text);
         let spoken = audio.as_ref().map(mic::Audio16k::duration);
         let id = self.ledger.mint();
         if let Some(audio) = audio {
             self.ledger.dictated(&id, text.as_str(), audio);
-            let _ = screen.send(id.clone());
+            screen.save(id.clone());
         }
         self.ledger
             .context(&id, &self.engine.context_used(), text.as_str());

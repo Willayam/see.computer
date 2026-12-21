@@ -16,9 +16,34 @@
 //! Idempotent: digits already in the text pass through, so a model that learns
 //! to do this itself makes the pass a no-op rather than a conflict.
 
+use crate::text::{spoken_words, words};
+
 /// Rewrites every spoken number the style rule says to write in digits.
 pub fn normalise(text: &str) -> String {
-    let words: Vec<Word> = words(text).map(Word::parse).collect();
+    let words = spoken_words(text)
+        .map(|(space, raw, quoted)| {
+            if quoted {
+                // Keep a literal example out of the number grammar and
+                // language detection. Its punctuation belongs to it too.
+                Word {
+                    space,
+                    lead: "",
+                    core: "",
+                    trail: raw,
+                }
+            } else {
+                Word::parse((space, raw))
+            }
+        })
+        .collect();
+    write_numbers(text, words)
+}
+
+pub fn captions(text: &str) -> String {
+    write_numbers(text, words(text).map(Word::parse).collect())
+}
+
+fn write_numbers(text: &str, words: Vec<Word>) -> String {
     let lang = tongue(&words);
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
@@ -105,18 +130,6 @@ impl<'a> Word<'a> {
             trail,
         }
     }
-}
-
-fn words(text: &str) -> impl Iterator<Item = (&str, &str)> {
-    let mut rest = text;
-    std::iter::from_fn(move || {
-        let split = rest.find(|c: char| !c.is_whitespace())?;
-        let (space, tail) = rest.split_at(split);
-        let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
-        let (word, remainder) = tail.split_at(end);
-        rest = remainder;
-        Some((space, word))
-    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -502,6 +515,19 @@ fn decimal(pieces: &[Piece]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::normalise;
+
+    #[test]
+    fn quoted_examples_keep_the_spoken_form_in_dictation() {
+        assert_eq!(
+            normalise("Replace “about twenty five” with twenty percent."),
+            "Replace “about twenty five” with 20%."
+        );
+        assert_eq!(
+            normalise("Say `echo trettio procent` then fifty."),
+            "Say `echo trettio procent` then 50."
+        );
+        assert_eq!(super::captions("“twenty percent”"), "“20%”");
+    }
 
     #[track_caller]
     fn check(said: &str, written: &str) {

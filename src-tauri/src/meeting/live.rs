@@ -35,7 +35,7 @@ pub fn model() -> Result<Box<dyn Engine>, String> {
     let files = crate::engine::Models::default_root()
         .ready()
         .ok_or("the speech model is not downloaded yet")?;
-    crate::engine::load(files).map_err(|error| error.to_string())
+    crate::engine::load_recording(files).map_err(|error| error.to_string())
 }
 
 pub fn start(

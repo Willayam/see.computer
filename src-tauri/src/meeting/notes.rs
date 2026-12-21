@@ -61,7 +61,7 @@ impl Default for Reader {
                 let files = crate::engine::Models::default_root()
                     .ensure(&mut |_| {})
                     .map_err(|error| error.to_string())?;
-                crate::engine::load(files).map_err(|error| error.to_string())
+                crate::engine::load_recording(files).map_err(|error| error.to_string())
             },
         }
     }

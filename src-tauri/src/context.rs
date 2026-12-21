@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::boost::{Lexicon, Rule};
+use crate::spelling::Names;
+use crate::text::Text;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Term {
     pub text: String,
@@ -97,13 +101,97 @@ fn daybook_cache() -> Arc<Mutex<Vec<String>>> {
         .clone()
 }
 
+/// The snapshot, corrections and audio must all belong to this take.
+/// A slow capture simply leaves spelling to the dictionary.
+pub struct Screen {
+    accepted: mpsc::Sender<crate::ledger::Id>,
+    names: Arc<OnceLock<Names>>,
+}
+
+impl Screen {
+    pub fn save(self, id: crate::ledger::Id) {
+        let _ = self.accepted.send(id);
+    }
+
+    pub fn spell(&self, text: Text) -> Text {
+        let Some(names) = self.names.get() else {
+            return text;
+        };
+        Text::parse(names.apply(text.as_str())).unwrap_or(text)
+    }
+}
+
+/// Only join words into identifiers with distinctive spelling. Ordinary
+/// headings and OCR fragments are too common to serve as dictionary entries.
+fn spellings(screen: &str, forms: Vec<Rule>, lexicon: &Lexicon) -> Names {
+    let mut visible = HashSet::new();
+    let mut identifiers = HashSet::new();
+    for line in screen.lines() {
+        let mut words = line.split_whitespace().map(crate::align::strip).peekable();
+        while let Some(word) = words.next() {
+            if word.is_empty() || word.len() > 48 {
+                continue;
+            }
+            visible.insert(word.to_lowercase());
+            let numbered = word.starts_with(char::is_uppercase)
+                && word.chars().skip(1).any(|c| c.is_ascii_digit());
+            let mixed = word.chars().skip(1).any(char::is_uppercase)
+                && word.chars().any(char::is_lowercase);
+            let stem = word.strip_suffix(".md");
+            if (numbered || mixed || stem.is_some())
+                && stem.unwrap_or(word).chars().all(char::is_alphanumeric)
+                && identifiers.len() < CANDIDATES
+            {
+                identifiers.insert(word.to_owned());
+                if numbered {
+                    if let Some(next) = words.peek().filter(|s| {
+                        s.starts_with(char::is_uppercase)
+                            && s.chars().all(char::is_alphabetic)
+                            && s.len() <= 24
+                    }) {
+                        identifiers.insert(format!("{word} {next}"));
+                    }
+                }
+            }
+        }
+    }
+    let mut names = Names::screen(identifiers.iter().map(String::as_str));
+    let mut saved = HashSet::new();
+    for term in lexicon.terms() {
+        names.protect(&term.text);
+        saved.insert(term.text.to_lowercase());
+    }
+    for rule in lexicon.rules() {
+        names.protect(&rule.heard);
+        saved.insert(rule.heard.to_lowercase());
+    }
+    for rule in forms {
+        let heard = rule.heard.to_lowercase();
+        // A previously corrected file name has two clues even when the file
+        // is closed. Require the speaker to have dictated the extension too.
+        let file = rule.term.ends_with(".md") && rule.heard.ends_with("MD");
+        if (file || visible.contains(&rule.term.to_lowercase()))
+            && !visible.contains(&heard)
+            && !saved.contains(&heard)
+            && lexicon.terms().iter().any(|entry| entry.text == rule.term)
+        {
+            names.heard(rule.heard, &rule.term);
+        }
+    }
+    names
+}
+
 /// The receiver is polled by the engine. An AX timeout or a slow database
 /// never holds up release-to-paste.
-pub fn begin(
-    ledger: crate::ledger::Ledger,
-) -> (mpsc::Receiver<Vec<Term>>, mpsc::Sender<crate::ledger::Id>) {
+pub fn begin(ledger: crate::ledger::Ledger) -> (mpsc::Receiver<Vec<Term>>, Screen) {
     let (tx, rx) = mpsc::channel();
     let (accepted, take) = mpsc::channel();
+    let names = Arc::new(OnceLock::new());
+    let screen = Screen {
+        accepted,
+        names: names.clone(),
+    };
+    let forms = ledger.heard_forms();
     let cache = enabled("SEE_COMPUTER_DAYBOOK_CONTEXT").then(daybook_cache);
     crate::qos::spawn("see-screen-context", crate::qos::Class::Upkeep, move || {
         let snapshot = crate::snapshot::Snapshot::capture();
@@ -116,7 +204,13 @@ pub fn begin(
                     .clone()
             })
             .unwrap_or_default();
-        let _ = tx.send(from_screen(text.as_deref().unwrap_or_default(), &daybook));
+        let visible = text.as_deref().unwrap_or_default();
+        let _ = tx.send(from_screen(visible, &daybook));
+        let forms = forms.try_recv().unwrap_or_default();
+        if !visible.is_empty() || !forms.is_empty() {
+            let lexicon = Lexicon::load(Lexicon::default_path());
+            let _ = names.set(spellings(visible, forms, &lexicon));
+        }
         if let Some(text) = text {
             // The ledger gets the audio first and can reject an already-pruned take.
             if let Ok(id) = take.recv() {
@@ -124,7 +218,7 @@ pub fn begin(
             }
         }
     });
-    (rx, accepted)
+    (rx, screen)
 }
 
 fn daybook_path() -> PathBuf {
@@ -241,6 +335,50 @@ extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_visible_term_can_activate_a_personal_correction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vocabulary.md");
+        let spell = |terms: &str, screen: &str| {
+            std::fs::write(&path, terms).unwrap();
+            let forms = vec![Rule {
+                heard: "Zentrixx".into(),
+                term: "Zentrix".into(),
+            }];
+            spellings(screen, forms, &Lexicon::load(path.clone())).apply("Ask Zentrixx.")
+        };
+        assert_eq!(spell("- Zentrix", "Open Zentrix"), "Ask Zentrix.");
+        assert_eq!(spell("- Zentrix", ""), "Ask Zentrixx.");
+        assert_eq!(spell("- Zentrix", "Zentrix zentrixx"), "Ask Zentrixx.");
+        assert_eq!(spell("", "Zentrix"), "Ask Zentrixx.");
+        assert_eq!(spell("- Zentrix\n- Zentrixx", "Zentrix"), "Ask Zentrixx.");
+        assert_eq!(
+            spell("- Zentrix\n- zentrixx -> Zee", "Zentrix"),
+            "Ask Zentrixx."
+        );
+    }
+
+    #[test]
+    fn screen_spelling_is_optional_local_to_one_recording_and_respects_the_dictionary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vocabulary.md");
+        std::fs::write(&path, "- Open AI").unwrap();
+        let make = || Screen {
+            accepted: mpsc::channel().0,
+            names: Arc::new(OnceLock::new()),
+        };
+        let screen = make();
+        let phrase = Text::parse("V three studio and Open AI.").unwrap();
+        assert_eq!(screen.spell(phrase.clone()), phrase);
+        let names = spellings("V3 Studio and OpenAI", vec![], &Lexicon::load(path));
+        assert!(screen.names.set(names).is_ok());
+        assert_eq!(
+            screen.spell(phrase.clone()).as_str(),
+            "V3 Studio and Open AI."
+        );
+        assert_eq!(make().spell(phrase.clone()), phrase);
+    }
 
     #[test]
     fn missing_daybook_is_empty() {

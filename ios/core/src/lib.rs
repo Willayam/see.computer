@@ -25,8 +25,12 @@ mod filler;
 mod numbers;
 #[path = "../../../src-tauri/src/qos.rs"]
 mod qos;
+#[path = "../../../src-tauri/src/repair.rs"]
+mod repair;
 #[path = "../../../src-tauri/src/sound.rs"]
 mod sound;
+#[path = "../../../src-tauri/src/spelling.rs"]
+mod spelling;
 #[path = "../../../src-tauri/src/text.rs"]
 mod text;
 #[path = "../../../src-tauri/src/vocabulary.rs"]

@@ -39,6 +39,9 @@ pub(crate) fn occurrences(text: &str, term: &str, case_sensitive: bool) -> usize
 
 pub fn merge(plain: &str, boosted: &str, terms: &[Term]) -> String {
     let a: Vec<_> = plain.split_whitespace().collect();
+    if plain == boosted || terms.is_empty() {
+        return a.join(" ");
+    }
     let b: Vec<_> = boosted.split_whitespace().collect();
     // A multi-word term can straddle a change and the words beside it, so each
     // change is judged with that many neighbours either side, counting only
@@ -49,19 +52,25 @@ pub fn merge(plain: &str, boosted: &str, terms: &[Term]) -> String {
         .max()
         .unwrap_or(1)
         .saturating_sub(1);
-    let touching = |side: &[&str], start: usize, end: usize, term: &str| {
+    // These windows depend on the changed span, not the vocabulary size.
+    let window = |side: &[&str], start: usize, end: usize| {
         let low = start.saturating_sub(k);
         let high = (end + k).min(side.len());
-        let count = |range: &[&str]| occurrences(&range.join(" "), term, true);
-        count(&side[low..high])
-            .saturating_sub(count(&side[low..start]))
-            .saturating_sub(count(&side[end..high]))
+        let whole = side[low..high].join(" ");
+        let before = side[low..start].join(" ");
+        let after = side[end..high].join(" ");
+        move |term: &str| {
+            occurrences(&whole, term, true)
+                .saturating_sub(occurrences(&before, term, true))
+                .saturating_sub(occurrences(&after, term, true))
+        }
     };
     let lands_a_term = |plain_span: (usize, usize), boosted_span: (usize, usize)| {
-        terms.iter().any(|term| {
-            touching(&b, boosted_span.0, boosted_span.1, &term.text)
-                > touching(&a, plain_span.0, plain_span.1, &term.text)
-        })
+        let original = window(&a, plain_span.0, plain_span.1);
+        let changed = window(&b, boosted_span.0, boosted_span.1);
+        terms
+            .iter()
+            .any(|term| changed(&term.text) > original(&term.text))
     };
     let mut out = Vec::new();
     let (mut ai, mut bi) = (0usize, 0usize);
@@ -212,6 +221,7 @@ pub struct Lexicon {
     stamps: [Option<SystemTime>; 2],
     terms: Vec<Term>,
     rules: Vec<Rule>,
+    names: crate::spelling::Names,
 }
 
 impl Lexicon {
@@ -242,6 +252,7 @@ impl Lexicon {
             stamps: [None, None],
             terms: Vec::new(),
             rules: Vec::new(),
+            names: crate::spelling::Names::default(),
         };
         lexicon.refresh();
         lexicon
@@ -318,9 +329,20 @@ impl Lexicon {
             self.stamps = stamps;
         }
         let changed = terms != self.terms || rules != self.rules;
+        if changed {
+            self.names = crate::spelling::Names::new(terms.iter().map(|t| t.text.as_str()));
+        }
         self.terms = terms;
         self.rules = rules;
         changed
+    }
+
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    pub fn spell(&self, text: &str) -> String {
+        self.names.apply(&self.rewrite(text))
     }
 
     /// Applies every `heard -> Term` rule, longest first, to whole words.
