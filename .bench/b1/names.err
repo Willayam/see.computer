@@ -1,0 +1,61 @@
+model: loading and warming
+clip 2: context 36.938 ms, boost 0.196 ms, 32 terms
+clip 2: 560.906 ms
+clip 3: context 26.496 ms, boost 0.155 ms, 28 terms
+clip 3: 1808.216 ms
+clip 4: context 13.165 ms, boost 0.188 ms, 19 terms
+clip 4: 1352.379 ms
+clip 5: context 48.704 ms, boost 0.193 ms, 32 terms
+clip 5: 248.907 ms
+clip 6: context 12.189 ms, boost 0.196 ms, 25 terms
+clip 6: 455.631 ms
+clip 7: context 15.971 ms, boost 0.184 ms, 32 terms
+clip 7: 621.732 ms
+clip 8: context 12.631 ms, boost 0.196 ms, 32 terms
+clip 8: 290.170 ms
+clip 9: context 9.900 ms, boost 0.135 ms, 18 terms
+clip 9: 1045.891 ms
+clip 10: context 9.784 ms, boost 0.101 ms, 11 terms
+clip 10: 168.928 ms
+clip 11: context 24.325 ms, boost 0.202 ms, 32 terms
+clip 11: 343.297 ms
+clip 12: context 3.184 ms, boost 0.143 ms, 16 terms
+clip 12: 138.896 ms
+clip 13: context 17.399 ms, boost 0.172 ms, 32 terms
+clip 13: 206.798 ms
+clip 14: context 11.744 ms, boost 0.159 ms, 29 terms
+clip 14: 213.850 ms
+clip 15: context 6.372 ms, boost 0.180 ms, 32 terms
+clip 15: 116.821 ms
+clip 16: context 6.085 ms, boost 0.165 ms, 32 terms
+clip 16: 282.988 ms
+clip 17: context 5.102 ms, boost 0.236 ms, 32 terms
+clip 17: 618.833 ms
+clip 18: context 11.149 ms, boost 0.150 ms, 32 terms
+clip 18: 329.640 ms
+clip 19: context 10.410 ms, boost 0.159 ms, 32 terms
+clip 19: 343.552 ms
+clip 20: context 6.643 ms, boost 0.125 ms, 23 terms
+clip 20: 436.781 ms
+clip 21: context 5.190 ms, boost 0.168 ms, 31 terms
+clip 21: 682.346 ms
+clip 22: context 3.987 ms, boost 0.159 ms, 31 terms
+clip 22: 1229.423 ms
+clip 23: context 12.019 ms, boost 0.183 ms, 28 terms
+clip 23: 847.988 ms
+clip 24: context 3.165 ms, boost 0.196 ms, 32 terms
+clip 24: 178.199 ms
+clip 25: context 2.395 ms, boost 0.195 ms, 32 terms
+clip 25: 197.766 ms
+clip 26: context 12.391 ms, boost 0.168 ms, 32 terms
+clip 26: 407.177 ms
+clip 27: context 10.028 ms, boost 0.140 ms, 32 terms
+clip 27: 105.994 ms
+clip 28: context 7.356 ms, boost 0.207 ms, 32 terms
+clip 28: 262.342 ms
+clip 29: context 7.406 ms, boost 0.145 ms, 29 terms
+clip 29: 181.253 ms
+clip 30: context 2.086 ms, boost 0.135 ms, 10 terms
+clip 30: 388.418 ms
+clip 31: context 0.856 ms, boost 0.199 ms, 32 terms
+clip 31: 726.890 ms

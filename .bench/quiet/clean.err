@@ -1,0 +1,301 @@
+model: loading and warming
+clip 2: context 28.503 ms, boost 0.159 ms, 20 terms
+clip 2: 230.179 ms
+clip 3: context 17.058 ms, boost 0.158 ms, 21 terms
+clip 3: 632.854 ms
+clip 4: context 21.756 ms, boost 0.160 ms, 26 terms
+clip 4: 636.482 ms
+clip 5: context 25.413 ms, boost 0.172 ms, 32 terms
+clip 5: 560.480 ms
+clip 6: context 27.566 ms, boost 0.218 ms, 32 terms
+clip 6: 166.792 ms
+clip 7: context 20.042 ms, boost 0.205 ms, 32 terms
+clip 7: 270.157 ms
+clip 8: context 0.942 ms, boost 0.152 ms, 16 terms
+clip 8: 495.677 ms
+clip 9: context 0.538 ms, boost 0.273 ms, 32 terms
+clip 9: 489.482 ms
+clip 10: context 18.208 ms, boost 0.230 ms, 32 terms
+clip 10: 1520.017 ms
+clip 11: context 9.259 ms, boost 0.144 ms, 19 terms
+clip 11: 552.567 ms
+clip 12: context 6.588 ms, boost 0.158 ms, 25 terms
+clip 12: 1194.628 ms
+clip 13: context 6.772 ms, boost 0.167 ms, 32 terms
+clip 13: 1352.750 ms
+clip 14: context 4.549 ms, boost 0.175 ms, 32 terms
+clip 14: 790.399 ms
+clip 15: context 4.402 ms, boost 0.120 ms, 17 terms
+clip 15: 236.551 ms
+clip 16: context 14.740 ms, boost 0.180 ms, 32 terms
+clip 16: 447.137 ms
+clip 17: context 8.568 ms, boost 0.104 ms, 8 terms
+clip 17: 688.509 ms
+clip 18: context 10.571 ms, boost 0.185 ms, 32 terms
+clip 18: 1441.077 ms
+clip 19: context 1.698 ms, boost 0.186 ms, 31 terms
+clip 19: 2243.641 ms
+clip 20: context 8.288 ms, boost 0.162 ms, 32 terms
+clip 20: 646.154 ms
+clip 21: context 11.773 ms, boost 0.174 ms, 30 terms
+clip 21: 149.097 ms
+clip 22: context 1.791 ms, boost 0.143 ms, 18 terms
+clip 22: 349.576 ms
+clip 23: context 13.629 ms, boost 0.236 ms, 28 terms
+clip 23: 623.518 ms
+clip 24: context 2.495 ms, boost 0.106 ms, 9 terms
+clip 24: 380.697 ms
+clip 25: context 21.625 ms, boost 0.185 ms, 32 terms
+clip 25: 961.274 ms
+clip 26: context 8.558 ms, boost 0.231 ms, 32 terms
+clip 26: 110.242 ms
+clip 27: context 10.974 ms, boost 0.243 ms, 30 terms
+clip 27: 484.116 ms
+clip 28: context 9.169 ms, boost 0.146 ms, 19 terms
+clip 28: 724.131 ms
+clip 29: context 0.455 ms, boost 0.205 ms, 32 terms
+clip 29: 307.401 ms
+clip 30: context 6.714 ms, boost 0.139 ms, 24 terms
+clip 30: 164.688 ms
+clip 31: context 5.164 ms, boost 0.171 ms, 32 terms
+clip 31: 343.061 ms
+clip 32: context 0.058 ms, boost 0.123 ms, 11 terms
+clip 32: 516.608 ms
+clip 33: context 0.037 ms, boost 0.125 ms, 11 terms
+clip 33: 302.318 ms
+clip 34: context 7.237 ms, boost 0.225 ms, 32 terms
+clip 34: 298.669 ms
+clip 35: context 11.007 ms, boost 0.227 ms, 32 terms
+clip 35: 437.468 ms
+clip 36: context 3.243 ms, boost 0.216 ms, 32 terms
+clip 36: 175.448 ms
+clip 37: context 0.281 ms, boost 0.165 ms, 32 terms
+clip 37: 302.738 ms
+clip 38: context 15.131 ms, boost 0.192 ms, 16 terms
+clip 38: 171.881 ms
+clip 39: context 8.191 ms, boost 0.259 ms, 32 terms
+clip 39: 338.653 ms
+clip 40: context 2.697 ms, boost 0.137 ms, 19 terms
+clip 40: 248.558 ms
+clip 41: context 0.830 ms, boost 0.212 ms, 32 terms
+clip 41: 508.631 ms
+clip 42: context 23.895 ms, boost 0.288 ms, 32 terms
+clip 42: 427.355 ms
+clip 43: context 343.688 ms, boost 0.292 ms, 29 terms
+clip 43: 2882.102 ms
+clip 44: context 0.467 ms, boost 0.232 ms, 26 terms
+clip 44: 546.409 ms
+clip 45: context 2.775 ms, boost 0.246 ms, 27 terms
+clip 45: 271.346 ms
+clip 46: context 1.893 ms, boost 0.248 ms, 32 terms
+clip 46: 248.482 ms
+clip 47: context 1.101 ms, boost 0.257 ms, 32 terms
+clip 47: 482.207 ms
+clip 48: context 1.247 ms, boost 0.206 ms, 22 terms
+clip 48: 142.530 ms
+clip 49: context 4.681 ms, boost 0.177 ms, 25 terms
+clip 49: 962.968 ms
+clip 50: context 0.388 ms, boost 0.131 ms, 18 terms
+clip 50: 210.005 ms
+clip 51: context 2.487 ms, boost 0.145 ms, 22 terms
+clip 51: 439.556 ms
+clip 52: context 1.789 ms, boost 0.230 ms, 32 terms
+clip 52: 413.798 ms
+clip 53: context 14.363 ms, boost 0.234 ms, 32 terms
+clip 53: 625.328 ms
+clip 54: context 1.054 ms, boost 0.247 ms, 32 terms
+clip 54: 240.317 ms
+clip 55: context 1.093 ms, boost 0.231 ms, 32 terms
+clip 55: 213.179 ms
+clip 56: context 2.526 ms, boost 0.147 ms, 22 terms
+clip 56: 200.059 ms
+clip 57: context 6.090 ms, boost 0.129 ms, 21 terms
+clip 57: 254.350 ms
+clip 58: context 10.793 ms, boost 0.161 ms, 24 terms
+clip 58: 145.741 ms
+clip 59: context 0.723 ms, boost 0.147 ms, 17 terms
+clip 59: 111.165 ms
+clip 60: context 1.151 ms, boost 0.147 ms, 24 terms
+clip 60: 142.962 ms
+clip 61: context 11.453 ms, boost 0.230 ms, 32 terms
+clip 61: 408.740 ms
+clip 62: context 16.107 ms, boost 0.199 ms, 32 terms
+clip 62: 736.532 ms
+clip 63: context 1.305 ms, boost 0.199 ms, 32 terms
+clip 63: 288.542 ms
+clip 64: context 0.198 ms, boost 0.166 ms, 26 terms
+clip 64: 254.394 ms
+clip 65: context 3.125 ms, boost 0.143 ms, 20 terms
+clip 65: 160.395 ms
+clip 66: context 1.731 ms, boost 0.141 ms, 19 terms
+clip 66: 115.994 ms
+clip 67: context 0.521 ms, boost 0.132 ms, 21 terms
+clip 67: 299.304 ms
+clip 68: context 0.249 ms, boost 0.160 ms, 18 terms
+clip 68: 1430.742 ms
+clip 69: context 2.730 ms, boost 0.132 ms, 17 terms
+clip 69: 208.244 ms
+clip 70: context 0.409 ms, boost 0.202 ms, 32 terms
+clip 70: 229.596 ms
+clip 71: context 2.872 ms, boost 0.244 ms, 32 terms
+clip 71: 226.687 ms
+clip 72: context 0.047 ms, boost 0.186 ms, 18 terms
+clip 72: 165.436 ms
+clip 73: context 5.594 ms, boost 0.206 ms, 32 terms
+clip 73: 238.582 ms
+clip 74: context 14.280 ms, boost 0.250 ms, 32 terms
+clip 74: 232.417 ms
+clip 75: context 1.217 ms, boost 0.189 ms, 32 terms
+clip 75: 172.964 ms
+clip 76: context 0.591 ms, boost 0.178 ms, 32 terms
+clip 76: 431.910 ms
+clip 77: context 0.897 ms, boost 0.385 ms, 32 terms
+clip 77: 606.864 ms
+clip 78: context 5.859 ms, boost 0.200 ms, 32 terms
+clip 78: 326.486 ms
+clip 79: context 0.752 ms, boost 0.196 ms, 32 terms
+clip 79: 420.047 ms
+clip 80: context 0.520 ms, boost 0.173 ms, 21 terms
+clip 80: 470.269 ms
+clip 81: context 1.711 ms, boost 0.149 ms, 23 terms
+clip 81: 1279.041 ms
+clip 82: context 10.103 ms, boost 0.178 ms, 32 terms
+clip 82: 218.430 ms
+clip 83: context 1.161 ms, boost 0.251 ms, 32 terms
+clip 83: 375.923 ms
+clip 84: context 0.413 ms, boost 0.155 ms, 28 terms
+clip 84: 199.898 ms
+clip 85: context 1.589 ms, boost 0.116 ms, 14 terms
+clip 85: 622.052 ms
+clip 86: context 11.095 ms, boost 0.108 ms, 15 terms
+clip 86: 144.123 ms
+clip 87: context 0.062 ms, boost 0.090 ms, 3 terms
+clip 87: 434.154 ms
+clip 88: context 2.480 ms, boost 0.182 ms, 32 terms
+clip 88: 216.898 ms
+clip 89: context 0.056 ms, boost 0.153 ms, 20 terms
+clip 89: 150.973 ms
+clip 90: context 0.486 ms, boost 0.152 ms, 32 terms
+clip 90: 87.354 ms
+clip 91: context 0.412 ms, boost 0.104 ms, 6 terms
+clip 91: 94.013 ms
+clip 92: context 7.052 ms, boost 0.173 ms, 26 terms
+clip 92: 214.088 ms
+clip 93: context 0.977 ms, boost 0.123 ms, 15 terms
+clip 93: 262.904 ms
+clip 94: context 0.028 ms, boost 0.132 ms, 16 terms
+clip 94: 557.496 ms
+clip 95: context 2.585 ms, boost 0.152 ms, 21 terms
+clip 95: 1071.569 ms
+clip 96: context 5.799 ms, boost 0.205 ms, 32 terms
+clip 96: 959.924 ms
+clip 97: context 0.312 ms, boost 0.198 ms, 32 terms
+clip 97: 105.807 ms
+clip 98: context 0.579 ms, boost 0.173 ms, 31 terms
+clip 98: 513.303 ms
+clip 99: context 0.796 ms, boost 0.194 ms, 32 terms
+clip 99: 119.897 ms
+clip 100: context 6.860 ms, boost 0.274 ms, 32 terms
+clip 100: 454.494 ms
+clip 101: context 0.704 ms, boost 0.245 ms, 32 terms
+clip 101: 998.117 ms
+clip 102: context 3.360 ms, boost 0.220 ms, 32 terms
+clip 102: 260.690 ms
+clip 103: context 1.767 ms, boost 0.456 ms, 32 terms
+clip 103: 73.857 ms
+clip 104: context 7.376 ms, boost 0.162 ms, 32 terms
+clip 104: 614.102 ms
+clip 105: context 9.376 ms, boost 0.153 ms, 23 terms
+clip 105: 197.998 ms
+clip 106: context 0.651 ms, boost 0.165 ms, 32 terms
+clip 106: 346.184 ms
+clip 107: context 0.662 ms, boost 0.133 ms, 16 terms
+clip 107: 344.563 ms
+clip 108: context 17.724 ms, boost 0.302 ms, 32 terms
+clip 108: 509.175 ms
+clip 109: context 0.451 ms, boost 0.273 ms, 32 terms
+clip 109: 248.405 ms
+clip 110: context 0.497 ms, boost 0.310 ms, 32 terms
+clip 110: 83.449 ms
+clip 111: context 0.417 ms, boost 0.160 ms, 31 terms
+clip 111: 386.329 ms
+clip 112: context 1.124 ms, boost 0.216 ms, 32 terms
+clip 112: 108.835 ms
+clip 113: context 0.575 ms, boost 0.200 ms, 32 terms
+clip 113: 144.891 ms
+clip 114: context 0.389 ms, boost 0.176 ms, 32 terms
+clip 114: 126.245 ms
+clip 115: context 2.017 ms, boost 0.267 ms, 32 terms
+clip 115: 434.016 ms
+clip 116: context 3.468 ms, boost 0.164 ms, 32 terms
+clip 116: 991.742 ms
+clip 117: context 0.617 ms, boost 0.179 ms, 24 terms
+clip 117: 625.089 ms
+clip 118: context 1.261 ms, boost 0.207 ms, 30 terms
+clip 118: 129.101 ms
+clip 119: context 12.411 ms, boost 0.197 ms, 32 terms
+clip 119: 751.813 ms
+clip 120: context 0.621 ms, boost 0.174 ms, 19 terms
+clip 120: 135.693 ms
+clip 121: context 0.993 ms, boost 0.184 ms, 27 terms
+clip 121: 2373.277 ms
+clip 122: context 0.524 ms, boost 0.177 ms, 32 terms
+clip 122: 162.189 ms
+clip 123: context 0.839 ms, boost 0.161 ms, 26 terms
+clip 123: 122.106 ms
+clip 124: context 0.634 ms, boost 0.248 ms, 32 terms
+clip 124: 94.969 ms
+clip 125: context 1.412 ms, boost 0.176 ms, 32 terms
+clip 125: 101.769 ms
+clip 126: context 0.975 ms, boost 0.176 ms, 30 terms
+clip 126: 151.561 ms
+clip 127: context 14.937 ms, boost 0.187 ms, 32 terms
+clip 127: 184.972 ms
+clip 128: context 1.074 ms, boost 0.130 ms, 12 terms
+clip 128: 1235.886 ms
+clip 129: context 1.799 ms, boost 0.198 ms, 32 terms
+clip 129: 80.429 ms
+clip 130: context 1.059 ms, boost 0.174 ms, 32 terms
+clip 130: 208.102 ms
+clip 131: context 0.987 ms, boost 0.163 ms, 30 terms
+clip 131: 158.493 ms
+clip 132: context 0.854 ms, boost 0.160 ms, 32 terms
+clip 132: 133.080 ms
+clip 133: context 2.795 ms, boost 0.147 ms, 23 terms
+clip 133: 281.311 ms
+clip 134: context 0.035 ms, boost 0.103 ms, 8 terms
+clip 134: 1030.362 ms
+clip 135: context 1.382 ms, boost 0.185 ms, 32 terms
+clip 135: 1293.428 ms
+clip 136: context 0.359 ms, boost 0.130 ms, 11 terms
+clip 136: 163.752 ms
+clip 137: context 3.793 ms, boost 0.124 ms, 19 terms
+clip 137: 842.691 ms
+clip 138: context 0.339 ms, boost 0.099 ms, 7 terms
+clip 138: 469.869 ms
+clip 139: context 3.013 ms, boost 0.235 ms, 32 terms
+clip 139: 357.773 ms
+clip 140: context 0.263 ms, boost 0.236 ms, 29 terms
+clip 140: 144.852 ms
+clip 141: context 3.920 ms, boost 0.188 ms, 32 terms
+clip 141: 492.249 ms
+clip 142: context 1.103 ms, boost 0.171 ms, 31 terms
+clip 142: 102.767 ms
+clip 143: context 1.598 ms, boost 0.164 ms, 24 terms
+clip 143: 636.841 ms
+clip 144: context 0.752 ms, boost 0.173 ms, 32 terms
+clip 144: 613.265 ms
+clip 145: context 0.028 ms, boost 0.102 ms, 7 terms
+clip 145: 78.744 ms
+clip 146: context 3.486 ms, boost 0.169 ms, 19 terms
+clip 146: 131.629 ms
+clip 147: context 0.490 ms, boost 0.197 ms, 32 terms
+clip 147: 320.635 ms
+clip 148: context 0.995 ms, boost 0.224 ms, 32 terms
+clip 148: 2293.097 ms
+clip 149: context 1.599 ms, boost 0.178 ms, 32 terms
+clip 149: 121.957 ms
+clip 150: context 0.404 ms, boost 0.163 ms, 32 terms
+clip 150: 945.754 ms
+clip 151: context 0.411 ms, boost 0.151 ms, 21 terms
+clip 151: 128.019 ms
